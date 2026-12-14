@@ -38,7 +38,9 @@ export class NoteAiClient {
   constructor(options: ClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.token = options.token;
-    this.doFetch = options.fetchImpl ?? fetch;
+    // Bind so that a native fetch implementation is not called as a method of
+    // the client (browsers throw "Illegal invocation" otherwise).
+    this.doFetch = (options.fetchImpl ?? fetch).bind(globalThis);
   }
 
   private url(path: string): string {
