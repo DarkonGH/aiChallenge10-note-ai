@@ -13,11 +13,11 @@ import (
 	"noteai/internal/store"
 )
 
-const systemPrompt = `Ты — ассистент по личным заметкам пользователя.
+const systemPrompt = `Ты — ассистент по личным заметкам и планам пользователя.
 Отвечай по-русски, кратко и по делу.
-Опирайся только на заметки, которые приведены ниже.
-Если в заметках нет ответа — честно скажи, что записей по теме нет.
-Не выдумывай факты и не ссылайся на заметки, которых нет.`
+Опирайся только на заметки и планы, которые приведены ниже.
+Если в заметках и планах нет ответа — честно скажи, что записей по теме нет.
+Не выдумывай факты и не ссылайся на заметки и планы, которых нет.`
 
 type askRequest struct {
 	Question string  `json:"question"`
@@ -36,7 +36,8 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	notes, err := a.store.All(r.Context())
+	userID := userIDFrom(r.Context())
+	notes, err := a.store.All(r.Context(), userID)
 	if err != nil {
 		a.log.Error("load notes for ask", "err", err)
 		writeErr(w, http.StatusInternalServerError, "cannot load notes")
@@ -46,12 +47,25 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 		notes = filterNotes(notes, req.NoteIDs)
 	}
 
+	now := time.Now()
+	weekAhead := now.AddDate(0, 0, 7)
+	allPlans, err := a.store.ListPlans(r.Context(), userID, &now, &weekAhead)
+	if err != nil {
+		a.log.Error("load plans for ask", "err", err)
+	}
+	plans := make([]store.Plan, 0, len(allPlans))
+	for _, p := range allPlans {
+		if !p.Done {
+			plans = append(plans, p)
+		}
+	}
+
 	ranked := search.Rank(notes, req.Question, a.cfg.ContextNotes)
 	contextNotes := make([]store.Note, 0, len(ranked))
 	for _, res := range ranked {
 		contextNotes = append(contextNotes, res.Note)
 	}
-	prompt, used := buildPrompt(req.Question, contextNotes, a.cfg.ContextChars)
+	prompt, used := buildPrompt(req.Question, contextNotes, plans, a.location(""), a.cfg.ContextChars)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -72,6 +86,7 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 	if err := sse.send("context", map[string]any{
 		"note_ids": ids,
 		"notes":    len(used),
+		"plans":    len(plans),
 		"model":    a.cfg.LLMModel,
 	}); err != nil {
 		return
@@ -97,12 +112,13 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 		"elapsed_ms": time.Since(start).Milliseconds(),
 		"chars":      chars,
 		"notes":      len(used),
+		"plans":      len(plans),
 	})
 }
 
-// buildPrompt renders the selected notes and the question, capping the
-// total size so a long notebook still fits into the model window.
-func buildPrompt(question string, notes []store.Note, maxChars int) (string, []store.Note) {
+// buildPrompt renders the selected notes, upcoming plans and the question,
+// capping the total size so a long notebook still fits into the model window.
+func buildPrompt(question string, notes []store.Note, plans []store.Plan, loc *time.Location, maxChars int) (string, []store.Note) {
 	var b strings.Builder
 	b.WriteString("Заметки пользователя:\n\n")
 	used := make([]store.Note, 0, len(notes))
@@ -126,6 +142,19 @@ func buildPrompt(question string, notes []store.Note, maxChars int) (string, []s
 	}
 	if len(used) == 0 {
 		b.WriteString("(заметок по теме нет)\n\n")
+	}
+	b.WriteString("Ближайшие планы (7 дней):\n")
+	if len(plans) == 0 {
+		b.WriteString("(планов нет)\n\n")
+	} else {
+		for _, p := range plans {
+			due := p.DueAt
+			if loc != nil {
+				due = due.In(loc)
+			}
+			b.WriteString(fmt.Sprintf("- %s — %s\n", due.Format("2006-01-02 15:04"), p.Title))
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("Вопрос пользователя: " + question)
 	return b.String(), used

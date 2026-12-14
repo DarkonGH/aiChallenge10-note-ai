@@ -28,6 +28,16 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "Note AI добавляет планы в календарь, чтобы ты не пропустил важное.",
+          "remindersPermission": "Note AI использует напоминания для планов."
+        }
+      ]
+    ]
   }
 }

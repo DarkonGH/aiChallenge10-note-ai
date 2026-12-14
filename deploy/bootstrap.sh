@@ -23,7 +23,10 @@ if [ ! -f "$APP_DIR/.env" ]; then
 	cat >"$APP_DIR/.env" <<'EOF'
 NOTEAI_ADDR=127.0.0.1:8080
 NOTEAI_DB=/opt/note-ai/data/notes.db
-NOTEAI_API_TOKEN=change-me
+NOTEAI_API_TOKEN=
+NOTEAI_REGISTRATION=code
+NOTEAI_REGISTRATION_CODE=change-me
+NOTEAI_DEFAULT_TZ=Europe/Moscow
 LLM_BASE_URL=https://opencode.ai/inference/openai/v1
 LLM_MODEL=opencode-go/deepseek-v4.1-flash
 OPENAI_API_KEY=change-me
@@ -40,11 +43,18 @@ install -m 0644 "$(dirname "$0")/note-ai.service" /etc/systemd/system/note-ai.se
 systemctl daemon-reload
 systemctl enable note-ai
 
-if [ -f "$(dirname "$0")/Caddyfile" ]; then
-	install -d /etc/caddy
-	install -m 0644 "$(dirname "$0")/Caddyfile" /etc/caddy/note-ai.caddy
-	echo "bootstrap: Caddyfile copied to /etc/caddy/note-ai.caddy"
-	echo "bootstrap: add 'import /etc/caddy/note-ai.caddy' to /etc/caddy/Caddyfile"
+if [ -f "$(dirname "$0")/nginx.conf" ]; then
+	NGINX_DOMAIN="${NOTEAI_DOMAIN:-_}"
+	install -d /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
+	sed "s/__NOTEAI_DOMAIN__/$NGINX_DOMAIN/" "$(dirname "$0")/nginx.conf" \
+		> /etc/nginx/sites-available/note-ai.conf
+	ln -sf /etc/nginx/sites-available/note-ai.conf /etc/nginx/sites-enabled/note-ai.conf
+	install -m 0644 "$(dirname "$0")/nginx-limits.conf" /etc/nginx/conf.d/note-ai-limits.conf
+	echo "bootstrap: nginx site installed for '$NGINX_DOMAIN'"
+	if command -v nginx >/dev/null 2>&1; then
+		nginx -t && systemctl reload nginx || true
+	fi
+	echo "bootstrap: HTTPS one-time: certbot --nginx -d $NGINX_DOMAIN"
 fi
 
 echo "bootstrap: done. Deploy the first release with GitHub Actions, then:"

@@ -24,7 +24,7 @@ func (a *API) listNotes(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	notes, err := a.store.List(r.Context(), q, limit)
+	notes, err := a.store.List(r.Context(), userIDFrom(r.Context()), q, limit)
 	if err != nil {
 		a.log.Error("list notes", "err", err)
 		writeErr(w, http.StatusInternalServerError, "cannot list notes")
@@ -46,7 +46,7 @@ func (a *API) createNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "title or body is required")
 		return
 	}
-	note, err := a.store.Create(r.Context(), in.Title, in.Body, in.Tags)
+	note, err := a.store.Create(r.Context(), userIDFrom(r.Context()), in.Title, in.Body, in.Tags)
 	if err != nil {
 		a.log.Error("create note", "err", err)
 		writeErr(w, http.StatusInternalServerError, "cannot create note")
@@ -61,7 +61,7 @@ func (a *API) getNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	note, err := a.store.Get(r.Context(), id)
+	note, err := a.store.Get(r.Context(), userIDFrom(r.Context()), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "note not found")
 		return
@@ -89,7 +89,7 @@ func (a *API) updateNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	note, err := a.store.Update(r.Context(), id, in.Title, in.Body, in.Tags)
+	note, err := a.store.Update(r.Context(), userIDFrom(r.Context()), id, in.Title, in.Body, in.Tags)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "note not found")
 		return
@@ -108,7 +108,7 @@ func (a *API) deleteNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	err = a.store.Delete(r.Context(), id)
+	err = a.store.Delete(r.Context(), userIDFrom(r.Context()), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "note not found")
 		return
