@@ -1,0 +1,78 @@
+# AGENTS.md — правила работы с репозиторием Note AI
+
+Краткая шпаргалка для агентов и разработчиков. Пользовательская документация —
+в [`README.md`](README.md).
+
+## Структура
+
+```text
+services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-клиент
+  cmd/server/            точка входа
+  internal/auth/         argon2id-пароли, токены, валидация логина
+  internal/config/       чтение переменных окружения
+  internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask
+  internal/llm/          OpenAI-совместимый стриминговый клиент
+  internal/planner/      эвристический разбор дат и извлечение JSON от LLM
+  internal/search/       ранжирование заметок
+  internal/store/        SQLite: пользователи, заметки, планы, миграции
+packages/contracts/      openapi.yaml — источник правды для API и типов
+packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
+apps/web/                React 19 + Vite 7
+apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS)
+deploy/                  bootstrap.sh, systemd-юнит, nginx.conf
+.github/workflows/       ci.yml (тесты/сборка) и deploy.yml (автодеплой на VPS)
+results/day31/           отчёт и артефакты Дня 31
+```
+
+## Команды
+
+```bash
+# Go: формат, vet, тесты
+cd services/api && gofmt -w . && go vet ./... && go test ./...
+
+# TypeScript: типы всех воркспейсов и сборка веба
+npm run typecheck --workspaces
+npm run build:web
+
+# Мобильный бандл без устройства
+cd apps/mobile && npx expo export --platform android --output-dir /tmp/noteai-expo
+
+# Локальный API с Ollama
+cd services/api && LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_MODEL=qwen2.5:7b \
+  NOTEAI_ADDR=127.0.0.1:8095 NOTEAI_DB=../../data/notes.db go run ./cmd/server
+npm run dev:web          # http://127.0.0.1:5173, /api проксируется на :8095
+```
+
+## Правила
+
+- **Не коммитить секреты:** `.env`, `data/`, `*.db*`, `user.session`, ключи и
+  токены. Шаблоны — только `.env.example` с плейсхолдерами.
+- **Не коммитить без явной просьбы пользователя.** Сначала показать изменения
+  и дождаться команды.
+- Язык документации, отчётов и пользовательских текстов — русский; код,
+  идентификаторы и комментарии — на английском.
+- Меняя API, сначала обновить `packages/contracts/openapi.yaml` и
+  `packages/client-ts`, потом сервер и приложения.
+- Любая логика заметок и планов должна быть **привязана к `user_id`**;
+  чужие записи возвращают 404.
+- Ключ LLM (`OPENAI_API_KEY`) живёт только на сервере; в клиенты не попадает.
+- HTTP-ошибки — JSON `{"error": "..."}`; стрим `/api/v1/ask` — события
+  `context` → `delta`* → `done` | `error`.
+
+## Особенности окружения
+
+- Репозиторий на GitHub использует **SHA-256 object format**; локальная копия
+  тоже переинициализирована с `--object-format=sha256`. Не пересоздавайте
+  репозиторий с SHA-1 — push будет отклонён.
+- Поэтому в GitHub Actions используются свежие мажоры:
+  `actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`,
+  `actions/upload-artifact@v7`, `actions/download-artifact@v8`.
+  `checkout@v4` на SHA-256-репозиториях падает.
+- Go в `services/api/go.mod` требует **1.26**; в workflow `go-version: "1.26"`.
+- Путь с символом `#` (`aiChallenge#10`) ломает Vite/Rollup — проект живёт в
+  `/Users/dpetrov/projects/note-ai`.
+- Деплой: push в `main` → GitHub Actions собирает `linux/amd64` бинарь и
+  `web/`, заливает по SSH в `/opt/note-ai`, перезапускает `note-ai.service`
+  и проверяет `/healthz`. Нужны секреты `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
+- Переменные на VPS — в `/opt/note-ai/.env` (systemd `EnvironmentFile`):
+  **без префикса `export`**.

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NoteAiClient, type AskEvent, type Note } from "@noteai/client-ts";
+import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
 import { NotesPanel, type Draft } from "./components/NotesPanel";
 import { AskPanel } from "./components/AskPanel";
+import { PlansPanel } from "./components/PlansPanel";
+import { AuthScreen } from "./components/AuthScreen";
 
 const TOKEN_KEY = "noteai.token";
 const EMPTY_DRAFT: Draft = { title: "", body: "", tags: "" };
@@ -14,9 +16,21 @@ function loadToken(): string {
   }
 }
 
+function storeToken(value: string): void {
+  try {
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode */
+  }
+}
+
 export default function App() {
   const [token, setToken] = useState(loadToken);
-  const [showSettings, setShowSettings] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [checking, setChecking] = useState(() => Boolean(loadToken()));
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [tab, setTab] = useState<"notes" | "plans">("notes");
   const [health, setHealth] = useState<string>("");
 
   const [notes, setNotes] = useState<Note[]>([]);
@@ -29,7 +43,7 @@ export default function App() {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [streaming, setStreaming] = useState(false);
-  const [context, setContext] = useState<{ notes: number; model: string } | null>(null);
+  const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -38,25 +52,84 @@ export default function App() {
     [token],
   );
 
-  const refresh = useCallback(
-    async (q = "") => {
-      try {
-        setError(null);
-        setNotes(await client.listNotes(q, 100));
-      } catch (e) {
-        setError(describe(e));
-      }
-    },
-    [client],
-  );
-
   useEffect(() => {
-    void refresh();
     client
       .health()
       .then((h) => setHealth(h.model))
       .catch(() => setHealth(""));
-  }, [client, refresh]);
+  }, [client]);
+
+  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      setChecking(false);
+      return;
+    }
+    let cancelled = false;
+    setChecking(true);
+    client
+      .me()
+      .then((me) => {
+        if (cancelled) return;
+        setUser(me);
+        setAuthNotice(null);
+        setChecking(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && e.status === 401) {
+          setToken("");
+          storeToken("");
+          setAuthNotice("Сессия истекла — войди ещё раз");
+        } else {
+          setAuthNotice(describe(e));
+        }
+        setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, token]);
+
+  const refresh = useCallback(
+    async (q = "") => {
+      if (!user) return;
+      try {
+        setError(null);
+        setNotes(await client.listNotes(q, 100));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) {
+          logout("Сессия истекла — войди ещё раз");
+          return;
+        }
+        setError(describe(e));
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, user],
+  );
+
+  useEffect(() => {
+    if (user) void refresh();
+  }, [user, refresh]);
+
+  function logout(notice?: string) {
+    abortRef.current?.abort();
+    setToken("");
+    storeToken("");
+    setUser(null);
+    setNotes([]);
+    setAnswer("");
+    setContext(null);
+    setTab("notes");
+    setAuthNotice(notice ?? null);
+  }
+
+  function onAuth(newToken: string) {
+    setAuthNotice(null);
+    setToken(newToken);
+    storeToken(newToken);
+  }
 
   async function search() {
     await refresh(query.trim());
@@ -125,10 +198,14 @@ export default function App() {
               setAnswer((prev) => prev + event.text);
               break;
             case "context":
-              setContext({ notes: event.notes, model: event.model });
+              setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
               break;
             case "done":
-              setContext((prev) => ({ notes: event.notes, model: prev?.model ?? "" }));
+              setContext((prev) => ({
+                notes: event.notes,
+                plans: event.plans ?? 0,
+                model: prev?.model ?? "",
+              }));
               break;
             case "error":
               setAskError(event.message);
@@ -148,15 +225,16 @@ export default function App() {
     abortRef.current?.abort();
   }
 
-  function saveToken(value: string) {
-    setToken(value);
-    try {
-      if (value) localStorage.setItem(TOKEN_KEY, value);
-      else localStorage.removeItem(TOKEN_KEY);
-    } catch {
-      /* private mode */
-    }
-    setShowSettings(false);
+  if (checking && !user) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card auth-loading">Проверяю сессию…</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen onAuth={onAuth} onToken={onAuth} notice={authNotice} />;
   }
 
   return (
@@ -166,66 +244,63 @@ export default function App() {
           <span className="logo">📝</span>
           <div>
             <h1>Note AI</h1>
-            <p>личные заметки и ассистент по ним</p>
+            <p>личные заметки, планы и ассистент</p>
           </div>
         </div>
+        <nav className="main-tabs">
+          <button className={tab === "notes" ? "tab active" : "tab"} onClick={() => setTab("notes")}>
+            Заметки
+          </button>
+          <button className={tab === "plans" ? "tab active" : "tab"} onClick={() => setTab("plans")}>
+            Планы
+          </button>
+        </nav>
         <div className="topbar-right">
           <span className={`pill ${health ? "pill-ok" : "pill-muted"}`}>
             {health ? `модель: ${health}` : "модель неизвестна"}
           </span>
-          <button className="ghost" onClick={() => setShowSettings((v) => !v)}>
-            Токен
+          <span className="pill pill-muted">@{user.handle}</span>
+          <button className="ghost" onClick={() => logout()}>
+            Выйти
           </button>
         </div>
       </header>
 
-      {showSettings && (
-        <section className="settings">
-          <label>
-            API-токен
-            <input
-              type="password"
-              placeholder="если сервер требует токен"
-              defaultValue={token}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") saveToken((e.target as HTMLInputElement).value.trim());
-              }}
-              onBlur={(e) => saveToken(e.target.value.trim())}
-            />
-          </label>
-          <p className="hint">Хранится только в этом браузере. На сервере — в NOTEAI_API_TOKEN.</p>
-        </section>
-      )}
-
       {error && <div className="banner banner-error">{error}</div>}
 
-      <main className="columns">
-        <NotesPanel
-          notes={notes}
-          selectedId={editingId}
-          draft={draft}
-          busy={busy}
-          query={query}
-          onQuery={setQuery}
-          onSearch={search}
-          onSelect={selectNote}
-          onNew={startNew}
-          onDraft={setDraft}
-          onSave={saveDraft}
-          onDelete={removeNote}
-        />
-        <AskPanel
-          question={question}
-          onQuestion={setQuestion}
-          answer={answer}
-          streaming={streaming}
-          context={context}
-          error={askError}
-          notesCount={notes.length}
-          onAsk={ask}
-          onStop={stopStream}
-        />
-      </main>
+      {tab === "notes" ? (
+        <main className="columns">
+          <NotesPanel
+            notes={notes}
+            selectedId={editingId}
+            draft={draft}
+            busy={busy}
+            query={query}
+            onQuery={setQuery}
+            onSearch={search}
+            onSelect={selectNote}
+            onNew={startNew}
+            onDraft={setDraft}
+            onSave={saveDraft}
+            onDelete={removeNote}
+          />
+          <AskPanel
+            question={question}
+            onQuestion={setQuestion}
+            answer={answer}
+            streaming={streaming}
+            context={context}
+            error={askError}
+            notesCount={notes.length}
+            onAsk={ask}
+            onStop={stopStream}
+          />
+        </main>
+      ) : (
+        <main>
+          <PlansPanel client={client} />
+        </main>
+      )}
     </div>
   );
 }

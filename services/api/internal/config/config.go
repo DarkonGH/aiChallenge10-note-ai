@@ -20,22 +20,42 @@ type Config struct {
 	ContextNotes    int
 	ContextChars    int
 	RequestTimeout  time.Duration
+	// Registration controls POST /api/v1/auth/register: open, code or closed.
+	Registration string
+	// RegistrationCode is required when Registration is "code".
+	RegistrationCode string
+	// DefaultTimezone is used to resolve relative dates in plans.
+	DefaultTimezone string
 }
 
 // Load reads the configuration from environment variables and applies defaults
 // that match a local Ollama instance.
 func Load() Config {
 	return Config{
-		Addr:            env("NOTEAI_ADDR", ":8080"),
-		DBPath:          env("NOTEAI_DB", "data/notes.db"),
-		APIToken:        os.Getenv("NOTEAI_API_TOKEN"),
-		LLMBaseURL:      trimSlash(env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")),
-		LLMAPIKey:       os.Getenv("OPENAI_API_KEY"),
-		LLMModel:        env("LLM_MODEL", "qwen2.5:7b"),
-		LLMExtraHeaders: ParseHeaders(os.Getenv("LLM_EXTRA_HEADERS")),
-		ContextNotes:    envInt("NOTEAI_CONTEXT_NOTES", 5),
-		ContextChars:    envInt("NOTEAI_CONTEXT_CHARS", 6000),
-		RequestTimeout:  envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+		Addr:             env("NOTEAI_ADDR", ":8080"),
+		DBPath:           env("NOTEAI_DB", "data/notes.db"),
+		APIToken:         os.Getenv("NOTEAI_API_TOKEN"),
+		LLMBaseURL:       trimSlash(env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")),
+		LLMAPIKey:        os.Getenv("OPENAI_API_KEY"),
+		LLMModel:         env("LLM_MODEL", "qwen2.5:7b"),
+		LLMExtraHeaders:  ParseHeaders(os.Getenv("LLM_EXTRA_HEADERS")),
+		ContextNotes:     envInt("NOTEAI_CONTEXT_NOTES", 5),
+		ContextChars:     envInt("NOTEAI_CONTEXT_CHARS", 6000),
+		RequestTimeout:   envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+		Registration:     normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
+		RegistrationCode: os.Getenv("NOTEAI_REGISTRATION_CODE"),
+		DefaultTimezone:  env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
+	}
+}
+
+func normalizeRegistration(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "code":
+		return "code"
+	case "closed":
+		return "closed"
+	default:
+		return "open"
 	}
 }
 

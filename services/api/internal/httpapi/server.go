@@ -2,7 +2,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"noteai/internal/auth"
 	"noteai/internal/config"
 	"noteai/internal/llm"
 	"noteai/internal/store"
@@ -29,6 +32,8 @@ func New(cfg config.Config, st *store.Store, client *llm.Client, log *slog.Logge
 	return &API{cfg: cfg, store: st, llm: client, log: log}
 }
 
+type userCtxKey struct{}
+
 // Router wires all routes and middleware.
 func (a *API) Router() http.Handler {
 	r := chi.NewRouter()
@@ -38,13 +43,29 @@ func (a *API) Router() http.Handler {
 	r.Get("/healthz", a.health)
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(a.auth)
-		r.Get("/notes", a.listNotes)
-		r.Post("/notes", a.createNote)
-		r.Get("/notes/{id}", a.getNote)
-		r.Patch("/notes/{id}", a.updateNote)
-		r.Delete("/notes/{id}", a.deleteNote)
-		r.Post("/ask", a.ask)
+		r.Post("/auth/register", a.register)
+		r.Post("/auth/login", a.login)
+
+		r.Group(func(r chi.Router) {
+			r.Use(a.requireUser)
+
+			r.Get("/me", a.me)
+
+			r.Get("/notes", a.listNotes)
+			r.Post("/notes", a.createNote)
+			r.Get("/notes/{id}", a.getNote)
+			r.Patch("/notes/{id}", a.updateNote)
+			r.Delete("/notes/{id}", a.deleteNote)
+
+			r.Get("/plans", a.listPlans)
+			r.Post("/plans", a.createPlan)
+			r.Post("/plans/parse", a.parsePlan)
+			r.Get("/plans/{id}", a.getPlan)
+			r.Patch("/plans/{id}", a.updatePlan)
+			r.Delete("/plans/{id}", a.deletePlan)
+
+			r.Post("/ask", a.ask)
+		})
 	})
 	return r
 }
@@ -57,22 +78,49 @@ func (a *API) health(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (a *API) auth(next http.Handler) http.Handler {
+func bearerToken(r *http.Request) string {
+	authz := r.Header.Get("Authorization")
+	if strings.HasPrefix(authz, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+	}
+	return strings.TrimSpace(r.Header.Get("X-Api-Token"))
+}
+
+// requireUser resolves the session token into a user id. The static
+// NOTEAI_API_TOKEN (if configured) is accepted as a dev bypass with user id 0,
+// which also owns notes created before multi-user support.
+func (a *API) requireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.cfg.APIToken == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		token := bearerToken(r)
 		if token == "" {
-			token = r.Header.Get("X-Api-Token")
-		}
-		if token != a.cfg.APIToken {
-			writeErr(w, http.StatusUnauthorized, "invalid api token")
+			writeErr(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		next.ServeHTTP(w, r)
+		user, err := a.store.UserByTokenHash(r.Context(), auth.HashToken(token))
+		if err == nil {
+			ctx := context.WithValue(r.Context(), userCtxKey{}, user.ID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			a.log.Error("lookup token", "err", err)
+			writeErr(w, http.StatusInternalServerError, "cannot verify token")
+			return
+		}
+		if a.cfg.APIToken != "" && auth.EqualSecret(token, a.cfg.APIToken) {
+			ctx := context.WithValue(r.Context(), userCtxKey{}, int64(0))
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 	})
+}
+
+func userIDFrom(ctx context.Context) int64 {
+	if v, ok := ctx.Value(userCtxKey{}).(int64); ok {
+		return v
+	}
+	return 0
 }
 
 func (a *API) cors(next http.Handler) http.Handler {

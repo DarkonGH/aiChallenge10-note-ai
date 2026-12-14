@@ -1,5 +1,6 @@
 import { StatusBar } from "expo-status-bar";
 import { fetch as expoFetch } from "expo/fetch";
+import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   ActivityIndicator,
@@ -11,29 +12,54 @@ import {
   RefreshControl,
   SafeAreaView,
   ScrollView,
-  StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
-import { NoteAiClient, type AskEvent, type Note } from "@noteai/client-ts";
+import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
+import { styles, colors } from "./src/styles";
+import { describe, formatDate, isAbort } from "./src/format";
+import { AuthView } from "./src/AuthView";
+import { PlansTab } from "./src/PlansTab";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
+const TOKEN_KEY = "noteai.token";
 
-type Tab = "notes" | "ask";
+type Tab = "notes" | "plans" | "ask";
 type Draft = { title: string; body: string; tags: string };
 const EMPTY_DRAFT: Draft = { title: "", body: "", tags: "" };
 
+async function loadStoredToken(): Promise<string> {
+  try {
+    const stored = await SecureStore.getItemAsync(TOKEN_KEY);
+    return stored || API_TOKEN;
+  } catch {
+    return API_TOKEN;
+  }
+}
+
+async function storeToken(value: string): Promise<void> {
+  try {
+    if (value) await SecureStore.setItemAsync(TOKEN_KEY, value);
+    else await SecureStore.deleteItemAsync(TOKEN_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export default function App() {
+  const [token, setToken] = useState("");
+  const [tokenLoaded, setTokenLoaded] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const fetchImpl = expoFetch as unknown as typeof fetch;
+  const anonClient = useMemo(() => new NoteAiClient({ baseUrl: API_URL, fetchImpl }), [fetchImpl]);
   const client = useMemo(
-    () =>
-      new NoteAiClient({
-        baseUrl: API_URL,
-        token: API_TOKEN || undefined,
-        fetchImpl: expoFetch as unknown as typeof fetch,
-      }),
-    [],
+    () => new NoteAiClient({ baseUrl: API_URL, token: token || undefined, fetchImpl }),
+    [fetchImpl, token],
   );
 
   const [tab, setTab] = useState<Tab>("notes");
@@ -50,27 +76,97 @@ export default function App() {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [streaming, setStreaming] = useState(false);
-  const [context, setContext] = useState<{ notes: number; model: string } | null>(null);
+  const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
+  useEffect(() => {
+    let cancelled = false;
+    loadStoredToken().then((saved) => {
+      if (cancelled) return;
+      setToken(saved);
+      setTokenLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!tokenLoaded) return;
+    if (!token) {
+      setUser(null);
+      setChecking(false);
+      return;
+    }
+    let cancelled = false;
+    setChecking(true);
+    client
+      .me()
+      .then((me) => {
+        if (cancelled) return;
+        setUser(me);
+        setNotice(null);
+        setChecking(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && e.status === 401) {
+          void storeToken("");
+          setToken("");
+          setUser(null);
+          setNotice("Сессия истекла — войди ещё раз");
+        } else {
+          setError(describe(e));
+        }
+        setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, token, tokenLoaded]);
+
   const load = useCallback(
     async (q = "") => {
+      if (!user) return;
       try {
         setError(null);
         setNotes(await client.listNotes(q, 100));
       } catch (e) {
+        if (e instanceof ApiError && e.status === 401) {
+          logout("Сессия истекла — войди ещё раз");
+          return;
+        }
         setError(describe(e));
       }
     },
-    [client],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, user],
   );
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (user) void load();
+  }, [user, load]);
+
+  function onAuth(newToken: string) {
+    setNotice(null);
+    setToken(newToken);
+    void storeToken(newToken);
+  }
+
+  function logout(message?: string) {
+    abortRef.current?.abort();
+    void storeToken("");
+    setToken("");
+    setUser(null);
+    setNotes([]);
+    setAnswer("");
+    setContext(null);
+    setTab("notes");
+    setNotice(message ?? null);
+  }
 
   async function refresh() {
     setRefreshing(true);
@@ -140,10 +236,14 @@ export default function App() {
               setAnswer((prev) => prev + event.text);
               break;
             case "context":
-              setContext({ notes: event.notes, model: event.model });
+              setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
               break;
             case "done":
-              setContext((prev) => ({ notes: event.notes, model: prev?.model ?? "" }));
+              setContext((prev) => ({
+                notes: event.notes,
+                plans: event.plans ?? 0,
+                model: prev?.model ?? "",
+              }));
               break;
             case "error":
               setAskError(event.message);
@@ -163,16 +263,43 @@ export default function App() {
     abortRef.current?.abort();
   }
 
+  if (!tokenLoaded || (checking && !user)) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar style="light" />
+        <Text style={styles.loading}>Загрузка…</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (!user) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar style="light" />
+        <AuthView client={anonClient} onAuth={onAuth} notice={notice} />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar style="light" />
       <View style={styles.header}>
-        <View>
-          <Text style={styles.title}>📝 Note AI</Text>
-          <Text style={styles.subtitle}>заметки и ассистент</Text>
+        <View style={styles.headerTop}>
+          <View>
+            <Text style={styles.title}>📝 Note AI</Text>
+            <Text style={styles.subtitle}>заметки, планы и ассистент</Text>
+          </View>
+          <View style={styles.userRow}>
+            <Text style={styles.userHandle}>@{user.handle}</Text>
+            <Pressable style={styles.ghost} onPress={() => logout()}>
+              <Text style={styles.ghostText}>Выйти</Text>
+            </Pressable>
+          </View>
         </View>
         <View style={styles.tabs}>
           <TabButton label="Заметки" active={tab === "notes"} onPress={() => setTab("notes")} />
+          <TabButton label="Планы" active={tab === "plans"} onPress={() => setTab("plans")} />
           <TabButton label="ИИ" active={tab === "ask"} onPress={() => setTab("ask")} />
         </View>
       </View>
@@ -183,13 +310,13 @@ export default function App() {
         </Pressable>
       )}
 
-      {tab === "notes" ? (
+      {tab === "notes" && (
         <View style={styles.flex}>
           <View style={styles.searchRow}>
             <TextInput
               style={styles.input}
               placeholder="поиск по заметкам"
-              placeholderTextColor="#6c7890"
+              placeholderTextColor={colors.faint}
               value={query}
               onChangeText={setQuery}
               onSubmitEditing={() => load(query.trim())}
@@ -205,7 +332,7 @@ export default function App() {
             keyExtractor={(item) => String(item.id)}
             contentContainerStyle={styles.list}
             refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#5aa9ff" />
+              <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />
             }
             ListEmptyComponent={<Text style={styles.empty}>Заметок пока нет</Text>}
             renderItem={({ item }) => (
@@ -226,7 +353,11 @@ export default function App() {
             <Text style={styles.fabText}>＋</Text>
           </Pressable>
         </View>
-      ) : (
+      )}
+
+      {tab === "plans" && <PlansTab client={client} />}
+
+      {tab === "ask" && (
         <KeyboardAvoidingView
           style={styles.flex}
           behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -234,7 +365,9 @@ export default function App() {
           <View style={styles.contextRow}>
             <Text style={styles.contextText}>
               {context
-                ? `${context.notes} заметок в контексте${context.model ? ` · ${context.model}` : ""}`
+                ? `${context.notes} заметок и ${context.plans} планов в контексте${
+                    context.model ? ` · ${context.model}` : ""
+                  }`
                 : `${notes.length} заметок доступно`}
             </Text>
           </View>
@@ -249,9 +382,7 @@ export default function App() {
               <Text style={styles.answer}>{answer}</Text>
             ) : (
               <Text style={styles.hint}>
-                {streaming
-                  ? "Думаю…"
-                  : "Спроси что-нибудь про свои заметки — ответ придёт потоком."}
+                {streaming ? "Думаю…" : "Спроси про свои заметки или планы — ответ придёт потоком."}
               </Text>
             )}
             {askError && <Text style={styles.error}>{askError}</Text>}
@@ -260,8 +391,8 @@ export default function App() {
           <View style={styles.askRow}>
             <TextInput
               style={[styles.input, styles.askInput]}
-              placeholder="что я записывал про…"
-              placeholderTextColor="#6c7890"
+              placeholder="что у меня на этой неделе?"
+              placeholderTextColor={colors.faint}
               value={question}
               onChangeText={setQuestion}
               multiline
@@ -290,14 +421,14 @@ export default function App() {
             <TextInput
               style={styles.input}
               placeholder="Заголовок"
-              placeholderTextColor="#6c7890"
+              placeholderTextColor={colors.faint}
               value={draft.title}
               onChangeText={(title) => setDraft({ ...draft, title })}
             />
             <TextInput
               style={[styles.input, styles.bodyInput]}
               placeholder="Текст заметки"
-              placeholderTextColor="#6c7890"
+              placeholderTextColor={colors.faint}
               value={draft.body}
               onChangeText={(body) => setDraft({ ...draft, body })}
               multiline
@@ -305,7 +436,7 @@ export default function App() {
             <TextInput
               style={styles.input}
               placeholder="теги через запятую"
-              placeholderTextColor="#6c7890"
+              placeholderTextColor={colors.faint}
               value={draft.tags}
               onChangeText={(tags) => setDraft({ ...draft, tags })}
             />
@@ -340,128 +471,3 @@ function TabButton({ label, active, onPress }: { label: string; active: boolean;
     </Pressable>
   );
 }
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-}
-
-function describe(value: unknown): string {
-  return value instanceof Error ? value.message : String(value);
-}
-
-function isAbort(value: unknown): boolean {
-  return value instanceof Error && value.name === "AbortError";
-}
-
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: "#0b0e14" },
-  flex: { flex: 1 },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingTop: 48,
-    paddingBottom: 12,
-  },
-  title: { color: "#e7ecf5", fontSize: 22, fontWeight: "700" },
-  subtitle: { color: "#8b98ad", fontSize: 12, marginTop: 2 },
-  tabs: { flexDirection: "row", backgroundColor: "#121722", borderRadius: 12, padding: 3 },
-  tab: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 9 },
-  tabActive: { backgroundColor: "#1f2b40" },
-  tabText: { color: "#8b98ad", fontSize: 13 },
-  tabTextActive: { color: "#e7ecf5", fontWeight: "600" },
-  banner: {
-    marginHorizontal: 16,
-    marginBottom: 8,
-    padding: 10,
-    borderRadius: 10,
-    backgroundColor: "rgba(255,107,107,0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(255,107,107,0.35)",
-  },
-  bannerText: { color: "#ffb3b3", fontSize: 13 },
-  searchRow: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
-  input: {
-    flex: 1,
-    backgroundColor: "#171e2c",
-    borderWidth: 1,
-    borderColor: "#243044",
-    borderRadius: 10,
-    color: "#e7ecf5",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  bodyInput: { minHeight: 110, textAlignVertical: "top" },
-  primary: {
-    backgroundColor: "#5aa9ff",
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    justifyContent: "center",
-    alignItems: "center",
-    minWidth: 84,
-  },
-  primaryText: { color: "#08101c", fontWeight: "700", fontSize: 14 },
-  stop: { backgroundColor: "#ff8f8f" },
-  disabled: { opacity: 0.45 },
-  list: { paddingHorizontal: 16, paddingBottom: 96, gap: 8 },
-  note: {
-    backgroundColor: "#121722",
-    borderWidth: 1,
-    borderColor: "#243044",
-    borderRadius: 12,
-    padding: 12,
-  },
-  noteTitle: { color: "#e7ecf5", fontSize: 15, fontWeight: "600" },
-  noteBody: { color: "#8b98ad", fontSize: 13, marginTop: 3 },
-  noteMeta: { color: "#6c7890", fontSize: 11, marginTop: 6 },
-  empty: { color: "#8b98ad", textAlign: "center", marginTop: 40 },
-  fab: {
-    position: "absolute",
-    right: 20,
-    bottom: 24,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: "#5aa9ff",
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 4,
-  },
-  fabText: { color: "#08101c", fontSize: 26, fontWeight: "700", marginTop: -2 },
-  contextRow: { paddingHorizontal: 16, paddingBottom: 8 },
-  contextText: { color: "#3ecf8e", fontSize: 12 },
-  chatContent: { paddingHorizontal: 16, paddingBottom: 16 },
-  answer: { color: "#e7ecf5", fontSize: 15, lineHeight: 23 },
-  hint: { color: "#8b98ad", fontSize: 14, lineHeight: 21, marginTop: 8 },
-  error: { color: "#ff8f8f", fontSize: 13, marginTop: 12 },
-  askRow: {
-    flexDirection: "row",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderTopWidth: 1,
-    borderTopColor: "#243044",
-    alignItems: "flex-end",
-  },
-  askInput: { maxHeight: 120, paddingTop: 10 },
-  modalBackdrop: { flex: 1, backgroundColor: "rgba(4,7,12,0.75)", justifyContent: "flex-end" },
-  modal: {
-    backgroundColor: "#121722",
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    padding: 16,
-    gap: 10,
-    borderTopWidth: 1,
-    borderColor: "#243044",
-  },
-  modalTitle: { color: "#e7ecf5", fontSize: 16, fontWeight: "700", marginBottom: 4 },
-  modalActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 6 },
-  ghost: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: "#243044" },
-  ghostText: { color: "#e7ecf5", fontSize: 14 },
-  danger: { borderColor: "rgba(255,107,107,0.4)" },
-  dangerText: { color: "#ff8f8f" },
-});

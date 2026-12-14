@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"noteai/internal/config"
 	"noteai/internal/httpapi"
@@ -47,7 +48,8 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL, "auth", cfg.APIToken != "")
+		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL,
+			"dev_token", cfg.APIToken != "", "registration", cfg.Registration, "tz", cfg.DefaultTimezone)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server", "err", err)
 			os.Exit(1)

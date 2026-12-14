@@ -1,18 +1,20 @@
 # Note AI — заметки с ассистентом
 
-Свой сервис с нуля для Дня 31: личные заметки и ИИ-ассистент, который отвечает
-на вопросы **по вашим заметкам** и присылает ответ потоком.
+Свой сервис с нуля для Дня 31: личные заметки и планы с ИИ-ассистентом, который
+отвечает на вопросы **по вашим заметкам и ближайшим планам** и присылает ответ
+потоком. Пользователей может быть несколько (например, `denis` и `lena`), у
+каждого свои заметки и планы.
 
 Сервис состоит из трёх слоёв в одной монорепе:
 
 | Слой | Где | Стек |
 |---|---|---|
-| Бэкенд + API | `services/api` | Go 1.25, chi, SQLite (modernc, без CGO), SSE |
+| Бэкенд + API | `services/api` | Go 1.26, chi, SQLite (modernc, без CGO), SSE |
 | Веб | `apps/web` | React 19, Vite 7, TypeScript |
 | Мобильное приложение | `apps/mobile` | Expo SDK 58 / React Native 0.88, Android APK |
 | Общий клиент API | `packages/client-ts` | TypeScript-клиент + парсер SSE |
 | Общий контракт | `packages/contracts` | OpenAPI 3.1 (`openapi.yaml`) |
-| Инфраструктура | `deploy`, `.github/workflows` | Caddy, systemd, GitHub Actions → VPS |
+| Инфраструктура | `deploy`, `.github/workflows` | nginx, systemd, GitHub Actions → VPS |
 
 ```text
                  общий контракт: packages/contracts/openapi.yaml
@@ -31,25 +33,62 @@
 ```
 
 Один и тот же `NoteAiClient` из `packages/client-ts` используют и веб, и
-мобильное приложение: CRUD заметок, health и стриминговый `ask()`.
+мобильное приложение: вход и регистрация, CRUD заметок и планов, разбор
+фразы в план, health и стриминговый `ask()`.
+
+## Пользователи и вход
+
+- Вход по **логину и паролю** прямо в приложении — без email и Telegram.
+- Логин: 3–32 символа, строчные латинские буквы, цифры, `_`, `.`, `-`.
+- Пароль: от 6 символов, на сервере хранится только argon2id-хеш.
+- После входа сервер выдаёт токен; веб хранит его в `localStorage`
+  (`noteai.token`), мобильное приложение — в `expo-secure-store`.
+  Повторный вход выпускает новый токен и отзывает старый.
+- Заметки и планы принадлежат пользователю: чужие записи не видны (404).
+- Режим регистрации задаётся `NOTEAI_REGISTRATION`:
+  - `open` — регистрация всем (по умолчанию локально);
+  - `code` — нужен код приглашения `NOTEAI_REGISTRATION_CODE` (рекомендуется
+    для VPS: ты регистрируешься сам и отдаёшь код жене);
+  - `closed` — новые пользователи не регистрируются.
+- Если в старой базе были заметки без владельца (`user_id = 0`), первый
+  зарегистрированный пользователь забирает их себе.
+
+## Планы и календарь
+
+- На вкладке «Планы» (веб и мобильное приложение) можно написать обычной
+  фразой: «записался к стоматологу в среду в 14:00».
+- Сервер (`POST /api/v1/plans/parse`) просит модель вернуть строгий JSON
+  `{title, due_at}`; относительные даты («завтра», «через неделю», «в среду»)
+  считаются от текущего времени в `NOTEAI_DEFAULT_TZ` (`Europe/Moscow`).
+  Если модель недоступна или ответила не по формату, включается
+  эвристический разбор дат на Go — план всё равно будет создан.
+- Черновик показывается пользователю на подтверждение: можно поправить
+  название и время, после чего он сохраняется через `POST /api/v1/plans`.
+- Список планов сгруппирован по дням (Сегодня / Завтра / дата), есть отметка
+  «выполнено» и удаление.
+- Кнопка «В календарь»:
+  - веб скачивает `.ics`-файл с событием на 1 час и напоминанием за 1 час;
+  - мобильное приложение добавляет событие в системный календарь телефона
+    через `expo-calendar` (запрос разрешений, напоминание за 1 час).
 
 ## Сквозная работа с ИИ
 
 1. Пользователь задаёт вопрос в веб-интерфейсе или в мобильном приложении.
 2. Клиент отправляет `POST /api/v1/ask` и читает ответ как SSE-поток.
-3. Go-сервер ранжирует заметки по релевантности (`internal/search`), собирает
-   из них контекст (до 5 заметок / 6000 символов) и стримит ответ модели
-   через OpenAI-совместимый `/chat/completions`.
+3. Go-сервер берёт заметки текущего пользователя, ранжирует их по
+   релевантности (`internal/search`), добавляет ближайшие планы (на 7 дней
+   вперёд) и стримит ответ модели через OpenAI-совместимый `/chat/completions`.
 4. События уходят обратно в том же порядке: `context` → много `delta` → `done`
    (или `error`). Веб и мобильное приложение показывают текст по мере генерации,
    а кнопка «Стоп» обрывает запрос через `AbortController`.
 
-API-ключ модели хранится только на сервере (`.env`), в веб- и мобильный клиент
-он не попадает.
+Тот же ИИ используется и во втором сценарии: `POST /api/v1/plans/parse`
+превращает фразу в название и дату плана. API-ключ модели хранится только на
+сервере (`.env`), в веб- и мобильный клиент он не попадает.
 
 ## Быстрый старт (локально)
 
-Нужны Go 1.25+, Node 22+, Ollama с моделью `qwen2.5:7b` (или облачный ключ).
+Нужны Go 1.26+, Node 22+, Ollama с моделью `qwen2.5:7b` (или облачный ключ).
 
 ```bash
 # API на http://127.0.0.1:8095, модель — локальная Ollama
@@ -82,7 +121,10 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 |---|---|---|
 | `NOTEAI_ADDR` | `:8080` | адрес API |
 | `NOTEAI_DB` | `data/notes.db` | файл SQLite |
-| `NOTEAI_API_TOKEN` | пусто | токен `Authorization: Bearer`, пусто — без проверки |
+| `NOTEAI_API_TOKEN` | пусто | dev-токен в обход пользователей (`user_id = 0`); пусто — выключен |
+| `NOTEAI_REGISTRATION` | `open` | режим регистрации: `open`, `code`, `closed` |
+| `NOTEAI_REGISTRATION_CODE` | пусто | код приглашения для режима `code` |
+| `NOTEAI_DEFAULT_TZ` | `Europe/Moscow` | часовой пояс разбора дат в планах |
 | `LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-совместимый endpoint |
 | `LLM_MODEL` | `qwen2.5:7b` | модель |
 | `OPENAI_API_KEY` | — | ключ провайдера (только на сервере) |
@@ -101,26 +143,41 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | Метод | Путь | Что делает |
 |---|---|---|
 | `GET` | `/healthz` | статус, модель, время |
+| `POST` | `/api/v1/auth/register` | регистрация по логину и паролю (опц. код) |
+| `POST` | `/api/v1/auth/login` | вход, новый токен |
+| `GET` | `/api/v1/me` | текущий пользователь |
 | `GET` | `/api/v1/notes?q=&limit=` | список/поиск заметок |
 | `POST` | `/api/v1/notes` | создать заметку |
 | `GET`/`PATCH`/`DELETE` | `/api/v1/notes/{id}` | чтение/правка/удаление |
-| `POST` | `/api/v1/ask` | вопрос по заметкам, ответ — SSE |
+| `GET` | `/api/v1/plans?from=&to=` | список планов |
+| `POST` | `/api/v1/plans` | создать план |
+| `POST` | `/api/v1/plans/parse` | разобрать фразу в черновик плана |
+| `GET`/`PATCH`/`DELETE` | `/api/v1/plans/{id}` | чтение/правка/удаление |
+| `POST` | `/api/v1/ask` | вопрос по заметкам и планам, ответ — SSE |
+
+Все методы, кроме `healthz`, `auth/register` и `auth/login`, требуют
+`Authorization: Bearer <токен>`.
 
 Пример стрима:
 
 ```bash
-curl -N -X POST http://127.0.0.1:8095/api/v1/ask \
+TOKEN=$(curl -sS -X POST http://127.0.0.1:8095/api/v1/auth/register \
   -H 'content-type: application/json' \
-  -d '{"question":"Сколько стоил коврик для йоги?"}'
+  -d '{"handle":"denis","password":"secret123"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+
+curl -N -X POST http://127.0.0.1:8095/api/v1/ask \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"question":"Что у меня на этой неделе?"}'
 
 event: context
-data: {"model":"qwen2.5:7b","note_ids":[1],"notes":1}
+data: {"model":"qwen2.5:7b","note_ids":[1],"notes":1,"plans":1}
 
 event: delta
-data: {"text":"3500"}
+data: {"text":"В среду в 14:00 — стоматолог."}
 
 event: done
-data: {"elapsed_ms":3400,"chars":42,"notes":1}
+data: {"elapsed_ms":3400,"chars":42,"notes":1,"plans":1}
 ```
 
 ## Тесты
@@ -149,12 +206,14 @@ cd apps/mobile
 eas login
 eas init                       # привязывает проект к аккаунту expo.dev
 EXPO_PUBLIC_API_URL=https://<домен> \
-EXPO_PUBLIC_API_TOKEN=<токен> \
   eas build -p android --profile preview
 ```
 
-`eas.json` с профилем `preview` лежит в `apps/mobile`. Готовый APK
-устанавливается на Android-устройство (Redmi Note 8 Pro).
+`eas.json` с профилем `preview` лежит в `apps/mobile`. Логин и пароль
+вводятся уже в приложении; `EXPO_PUBLIC_API_TOKEN` нужен только для
+dev-обхода авторизации. Готовый APK устанавливается на Android-устройство
+(Redmi Note 8 Pro). Для добавления планов в календарь приложение попросит
+разрешение на доступ к календарю.
 
 ## Деплой на VPS
 
@@ -172,14 +231,18 @@ VPS: `rypqaqzj.serv-dns.ru`, 1 vCPU / 1 GB RAM, Ubuntu. Ollama туда не в�
 Один раз на сервере (под root):
 
 ```bash
+apt install -y nginx certbot python3-certbot-nginx
 scp -r deploy root@<VPS>:/root/note-ai-deploy
-ssh root@<VPS> 'bash /root/note-ai-deploy/bootstrap.sh'
-# заполнить /opt/note-ai/.env (NOTEAI_API_TOKEN, OPENAI_API_KEY, ...)
-# подключить /etc/caddy/note-ai.caddy в /etc/caddy/Caddyfile и перезапустить caddy
+ssh root@<VPS> 'NOTEAI_DOMAIN=<домен> bash /root/note-ai-deploy/bootstrap.sh'
+# заполнить /opt/note-ai/.env (OPENAI_API_KEY, NOTEAI_REGISTRATION_CODE, ...)
+# HTTPS один раз: certbot --nginx -d <домен>
 ```
 
 Скрипт создаёт пользователя `noteai`, каталоги, systemd-юнит
-`deploy/note-ai.service` и заготовку `.env`.
+`deploy/note-ai.service`, заготовку `.env` с `NOTEAI_REGISTRATION=code`
+и плейсхолдером кода приглашения, а также сайт nginx
+`/etc/nginx/sites-enabled/note-ai.conf` с доменом из `NOTEAI_DOMAIN`
+(по умолчанию `_` — любой домен/IP).
 
 Дальше — автоматический деплой через GitHub Actions
 (`.github/workflows/deploy.yml`): на каждый push в `main` workflow
@@ -201,20 +264,33 @@ ssh root@<VPS> 'bash /root/note-ai-deploy/bootstrap.sh'
 
 Ключ облачной модели и токен API живут только в `/opt/note-ai/.env` на VPS.
 
-Caddy (`deploy/Caddyfile`) отдаёт статику веба и проксирует `/api/*` и
-`/healthz` на `127.0.0.1:8080` с `flush_interval -1`, чтобы SSE не буферизовался.
+nginx (`deploy/nginx.conf`) отдаёт статику веба и проксирует `/api/*` и
+`/healthz` на `127.0.0.1:8080` с `proxy_buffering off`, чтобы SSE не буферизовался
+(плюс бэкенд отдаёт `X-Accel-Buffering: no`). HTTPS — через `certbot --nginx`.
+
+Безопасность на прокси (`deploy/nginx.conf`, `deploy/nginx-limits.conf`):
+
+- `server_tokens off`, `client_max_body_size 1m`;
+- заголовки `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+  `Permissions-Policy`, CSP и HSTS;
+- `limit_req` по IP: `5r/m` на `/api/v1/auth/login|register`, `20r/m` на
+  `/api/v1/plans/parse`, ответ при превышении — `429`.
 
 CI (`.github/workflows/ci.yml`) дополнительно проверяет типы воркспейсов и
 сборку Metro-бандла мобильного приложения.
 
 ## Ограничения
 
-- Ассистент отвечает только по сохранённым заметкам; в интернет не ходит.
-- Токен API в мобильном приложении зашивается при сборке через
-  `EXPO_PUBLIC_API_TOKEN` — для личного сервиса этого достаточно, но он
-  извлекается из APK. Полноценный вход по пользователям не делался.
+- Ассистент отвечает только по сохранённым заметкам и планам на 7 дней
+  вперёд; в интернет не ходит.
+- Вход по логину и паролю, без восстановления пароля и смены пароля из
+  интерфейса; один активный токен на пользователя (вход на новом устройстве
+  разлогинивает старое).
+- Событие в календаре создаётся один раз по кнопке; изменения и удаление
+  плана не синхронизируются с календарём.
 - iOS-сборка не делалась: проверялось на Android (APK) и в вебе.
-- В истории заметок нет версионирования и совместного доступа.
+- В истории заметок нет версионирования и совместного доступа — у каждого
+  пользователя свои заметки и планы.
 - SQLite и один процесс API: для личного сервиса этого достаточно.
 
 ## Результаты Дня 31

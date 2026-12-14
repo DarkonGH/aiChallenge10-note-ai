@@ -1,5 +1,16 @@
 import { SseParser } from "./sse";
-import type { AskEvent, Health, Note, NoteInput } from "./types";
+import type {
+  AskEvent,
+  AuthResponse,
+  Health,
+  Note,
+  NoteInput,
+  ParsedPlan,
+  Plan,
+  PlanInput,
+  PlanPatch,
+  User,
+} from "./types";
 
 export interface ClientOptions {
   /** Base URL of the API, e.g. https://notes.example.com or "" for same origin. */
@@ -55,6 +66,43 @@ export class NoteAiClient {
 
   async health(): Promise<Health> {
     return this.request<Health>("GET", "/healthz");
+  }
+
+  async register(handle: string, password: string, code?: string): Promise<AuthResponse> {
+    return this.request<AuthResponse>("POST", "/api/v1/auth/register", { handle, password, code });
+  }
+
+  async login(handle: string, password: string): Promise<AuthResponse> {
+    return this.request<AuthResponse>("POST", "/api/v1/auth/login", { handle, password });
+  }
+
+  async me(): Promise<User> {
+    return this.request<User>("GET", "/api/v1/me");
+  }
+
+  async listPlans(from?: string, to?: string): Promise<Plan[]> {
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const body = await this.request<{ plans: Plan[] }>("GET", `/api/v1/plans${suffix}`);
+    return body.plans;
+  }
+
+  async createPlan(input: PlanInput): Promise<Plan> {
+    return this.request<Plan>("POST", "/api/v1/plans", input);
+  }
+
+  async updatePlan(id: number, patch: PlanPatch): Promise<Plan> {
+    return this.request<Plan>("PATCH", `/api/v1/plans/${id}`, patch);
+  }
+
+  async deletePlan(id: number): Promise<void> {
+    await this.request<void>("DELETE", `/api/v1/plans/${id}`);
+  }
+
+  async parsePlan(text: string, tz?: string): Promise<ParsedPlan> {
+    return this.request<ParsedPlan>("POST", "/api/v1/plans/parse", { text, tz });
   }
 
   async listNotes(query?: string, limit = 100): Promise<Note[]> {
@@ -143,6 +191,7 @@ function parseEvent(event: string, data: string): AskEvent | null {
           type: "context",
           noteIds: (payload.note_ids as number[]) ?? [],
           notes: Number(payload.notes ?? 0),
+          plans: Number(payload.plans ?? 0),
           model: String(payload.model ?? ""),
         };
       case "delta":
@@ -153,6 +202,7 @@ function parseEvent(event: string, data: string): AskEvent | null {
           elapsedMs: Number(payload.elapsed_ms ?? 0),
           chars: Number(payload.chars ?? 0),
           notes: Number(payload.notes ?? 0),
+          plans: Number(payload.plans ?? 0),
         };
       case "error":
         return { type: "error", message: String(payload.message ?? "unknown error") };

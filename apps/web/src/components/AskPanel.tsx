@@ -4,7 +4,7 @@ interface Props {
   question: string;
   answer: string;
   streaming: boolean;
-  context: { notes: number; model: string } | null;
+  context: { notes: number; plans: number; model: string } | null;
   error: string | null;
   notesCount: number;
   onQuestion: (value: string) => void;
@@ -26,7 +26,7 @@ export function AskPanel(props: Props) {
         <h2>Спросить ИИ</h2>
         {context ? (
           <span className="pill pill-ok">
-            {context.notes} заметок в контексте{context.model ? ` · ${context.model}` : ""}
+            {context.notes} заметок и {context.plans} планов{context.model ? ` · ${context.model}` : ""}
           </span>
         ) : (
           <span className="pill pill-muted">{props.notesCount} заметок доступно</span>
@@ -41,7 +41,7 @@ export function AskPanel(props: Props) {
           </div>
         ) : (
           <div className="empty-answer">
-            {streaming ? "Думаю…" : "Спроси что-нибудь про свои заметки — ответ придёт потоком."}
+            {streaming ? "Думаю…" : "Спроси про свои заметки или планы — ответ придёт потоком."}
           </div>
         )}
         {error && <div className="banner banner-error">{error}</div>}
@@ -56,7 +56,7 @@ export function AskPanel(props: Props) {
       >
         <textarea
           rows={3}
-          placeholder="Например: что я записывал про аккумулятор?"
+          placeholder="Например: что у меня на этой неделе?"
           value={question}
           onChange={(e) => props.onQuestion(e.target.value)}
           onKeyDown={(e) => {
