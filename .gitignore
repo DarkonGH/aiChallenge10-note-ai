@@ -22,3 +22,6 @@ data/
 .DS_Store
 *.log
 coverage/
+
+# build artifacts
+artifacts/
