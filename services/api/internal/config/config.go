@@ -1,0 +1,90 @@
+// Package config loads the service settings from the environment.
+package config
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the runtime configuration of the note-ai API.
+type Config struct {
+	Addr            string
+	DBPath          string
+	APIToken        string
+	LLMBaseURL      string
+	LLMAPIKey       string
+	LLMModel        string
+	LLMExtraHeaders map[string]string
+	ContextNotes    int
+	ContextChars    int
+	RequestTimeout  time.Duration
+}
+
+// Load reads the configuration from environment variables and applies defaults
+// that match a local Ollama instance.
+func Load() Config {
+	return Config{
+		Addr:            env("NOTEAI_ADDR", ":8080"),
+		DBPath:          env("NOTEAI_DB", "data/notes.db"),
+		APIToken:        os.Getenv("NOTEAI_API_TOKEN"),
+		LLMBaseURL:      trimSlash(env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")),
+		LLMAPIKey:       os.Getenv("OPENAI_API_KEY"),
+		LLMModel:        env("LLM_MODEL", "qwen2.5:7b"),
+		LLMExtraHeaders: ParseHeaders(os.Getenv("LLM_EXTRA_HEADERS")),
+		ContextNotes:    envInt("NOTEAI_CONTEXT_NOTES", 5),
+		ContextChars:    envInt("NOTEAI_CONTEXT_CHARS", 6000),
+		RequestTimeout:  envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+	}
+}
+
+// ParseHeaders reads gateway headers from "Name: value; Name2: value2".
+// Some OpenAI-compatible gateways require an extra routing header besides the
+// bearer token; the value stays on the server, next to the key.
+func ParseHeaders(raw string) map[string]string {
+	headers := map[string]string{}
+	for _, part := range strings.Split(raw, ";") {
+		name, value, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		value = strings.TrimSpace(value)
+		if name == "" || value == "" {
+			continue
+		}
+		headers[name] = value
+	}
+	return headers
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	v, err := strconv.Atoi(os.Getenv(key))
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v, err := time.ParseDuration(os.Getenv(key))
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+func trimSlash(s string) string {
+	for len(s) > 0 && s[len(s)-1] == '/' {
+		s = s[:len(s)-1]
+	}
+	return s
+}

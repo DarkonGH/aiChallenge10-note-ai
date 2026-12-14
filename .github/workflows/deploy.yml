@@ -1,0 +1,106 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: services/api/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Test API
+        working-directory: services/api
+        run: go test ./...
+
+      - name: Build web
+        run: |
+          npm ci
+          npm run build:web
+
+      - name: Build API binary (linux/amd64)
+        working-directory: services/api
+        run: |
+          mkdir -p ../../dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" -o ../../dist/note-ai ./cmd/server
+
+      - name: Package release
+        run: |
+          mkdir -p release/web
+          cp dist/note-ai release/note-ai
+          cp -r apps/web/dist/. release/web/
+          tar -czf note-ai-release.tgz -C release .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: note-ai-release.tgz
+          retention-days: 7
+
+  deploy:
+    name: Deploy to VPS
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Configure SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload release
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: scp -i ~/.ssh/id_deploy note-ai-release.tgz "$VPS_USER@$VPS_HOST:/tmp/note-ai-release.tgz"
+
+      - name: Install and restart service
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          sudo install -d -o noteai -g noteai /opt/note-ai /opt/note-ai/data /opt/note-ai/web
+          sudo tar -xzf /tmp/note-ai-release.tgz -C /opt/note-ai
+          sudo chown -R noteai:noteai /opt/note-ai/note-ai /opt/note-ai/web
+          sudo chmod +x /opt/note-ai/note-ai
+          sudo systemctl restart note-ai
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then
+              echo
+              echo "deploy: service is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "deploy: healthcheck failed" >&2
+          sudo systemctl --no-pager status note-ai || true
+          sudo journalctl -u note-ai -n 40 --no-pager || true
+          exit 1
+          REMOTE

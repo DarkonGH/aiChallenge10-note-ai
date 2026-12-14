@@ -1,0 +1,67 @@
+// Command server starts the note-ai API.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"noteai/internal/config"
+	"noteai/internal/httpapi"
+	"noteai/internal/llm"
+	"noteai/internal/store"
+)
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	cfg := config.Load()
+	if dir := filepath.Dir(cfg.DBPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			logger.Error("create database directory", "err", err)
+			os.Exit(1)
+		}
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		logger.Error("open database", "err", err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.RequestTimeout)
+	client.Extra = cfg.LLMExtraHeaders
+	api := httpapi.New(cfg, st, client, logger)
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           api.Router(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL, "auth", cfg.APIToken != "")
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Error("shutdown", "err", err)
+	}
+	logger.Info("stopped")
+}

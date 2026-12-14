@@ -1,0 +1,191 @@
+openapi: 3.1.0
+info:
+  title: note-ai API
+  version: 0.1.0
+  description: |
+    Personal notes with an AI assistant. The same OpenAPI document is the
+    source of truth for the Go server and the shared TypeScript client
+    (`packages/client-ts`).
+servers:
+  - url: /
+    description: Same origin (behind Caddy)
+  - url: http://127.0.0.1:8095
+    description: Local development
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, model, time]
+                properties:
+                  status: { type: string, example: ok }
+                  model: { type: string, example: "qwen2.5:7b" }
+                  time: { type: string, format: date-time }
+  /api/v1/notes:
+    get:
+      summary: List notes
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Optional substring filter
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
+      responses:
+        "200":
+          description: Notes ordered by last update
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notes]
+                properties:
+                  notes:
+                    type: array
+                    items: { $ref: "#/components/schemas/Note" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      summary: Create a note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NoteInput" }
+      responses:
+        "201":
+          description: Created note
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/notes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    get:
+      summary: Get one note
+      responses:
+        "200":
+          description: The note
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      summary: Update a note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NoteInput" }
+      responses:
+        "200":
+          description: Updated note
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      summary: Delete a note
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/ask:
+    post:
+      summary: Ask the AI about the notes (server-sent events)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: { type: string }
+                note_ids:
+                  type: array
+                  items: { type: integer, format: int64 }
+                  description: Optional explicit note selection
+      responses:
+        "200":
+          description: |
+            Event stream. Events are `context`, `delta` (repeated), `done`,
+            or `error`.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              examples:
+                stream:
+                  value: |
+                    event: context
+                    data: {"note_ids":[1],"notes":1,"model":"qwen2.5:7b"}
+
+                    event: delta
+                    data: {"text":"В заметках "}
+
+                    event: done
+                    data: {"elapsed_ms":1200,"chars":42,"notes":1}
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional NOTEAI_API_TOKEN, also accepted as X-Api-Token
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid API token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Note not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Note:
+      type: object
+      required: [id, title, body, tags, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        title: { type: string }
+        body: { type: string }
+        tags: { type: string, description: Comma separated tags }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    NoteInput:
+      type: object
+      properties:
+        title: { type: string }
+        body: { type: string }
+        tags: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+

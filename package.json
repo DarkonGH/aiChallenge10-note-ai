@@ -1,0 +1,19 @@
+{
+  "name": "note-ai",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Personal notes with a streaming AI assistant: Go API, React web, React Native app",
+  "workspaces": [
+    "apps/web",
+    "apps/mobile",
+    "packages/contracts",
+    "packages/client-ts"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace @noteai/web run dev",
+    "build:web": "npm --workspace @noteai/web run build",
+    "dev:api": "cd services/api && go run ./cmd/server",
+    "test:api": "cd services/api && go test ./...",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

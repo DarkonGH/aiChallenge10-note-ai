@@ -1,0 +1,25 @@
+[Unit]
+Description=Note AI API
+Documentation=https://github.com/DarkonGH/aiChallenge10-note-ai
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=noteai
+Group=noteai
+WorkingDirectory=/opt/note-ai
+EnvironmentFile=/opt/note-ai/.env
+ExecStart=/opt/note-ai/note-ai
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/note-ai/data
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
