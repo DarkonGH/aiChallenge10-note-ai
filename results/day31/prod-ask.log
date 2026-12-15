@@ -1,0 +1,18 @@
+GET /healthz -> {"model":"opencode-go/deepseek-v4.1-flash","status":"ok","time":"2026-12-15T20:55:58.015463254Z"}
+ [HTTP 200]
+POST /api/v1/auth/login -> 200 user: demo31
+GET /api/v1/notes -> 2 ['Йога', 'Сервер']
+GET /api/v1/plans -> 2 [('Позвонить маме', '2026-12-16T06:30:00Z'), ('Приём у стоматолога', '2026-12-16T11:00:00Z')]
+POST /api/v1/ask -> Что у меня на этой неделе?
+HTTP 200 text/event-stream
+  context: {"model":"opencode-go/deepseek-v4.1-flash","note_ids":[],"notes":0,"plans":2}
+  delta: {"text":"На"}
+  delta: {"text":" этой неделе у"}
+  delta: {"text":" тебя два"}
+  delta: {"text":" дела,"}
+  delta: {"text":" оба "}
+  delta: {"text":"16 декабря:\n\n- "}
+  delta: {"text":"09:30 — Поз"}
+  delta: {"text":"вонить маме\n-"}
+  done: {"chars":153,"elapsed_ms":2028,"notes":0,"plans":2}
+  delta events: 16

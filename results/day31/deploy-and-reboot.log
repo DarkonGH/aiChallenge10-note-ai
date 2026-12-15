@@ -1,0 +1,24 @@
+=== GitHub Actions: push -> deploy (Ansible) ===
+ci             push          success  5383834 main                   run 49643926176
+deploy         push          success  5383834 main                   run 49643926237
+mobile-release push (tag)    success  f011ebf mobile-v0.1.1          run 49637073517
+mobile-release push          success  f011ebf main                   run 49634528630
+deploy         push          success  f011ebf main                   run 49634528757
+
+=== VPS after reboot: services, ports, uptime ===
+active
+active
+enabled: enabled enabled
+LISTEN 0 511       0.0.0.0:80     0.0.0.0:*  pid=811 nginx
+LISTEN 0 4096  127.0.0.1:8080     0.0.0.0:*  pid=755 note-ai
+LISTEN 0 511       0.0.0.0:443    0.0.0.0:*  pid=811 nginx
+uptime: up 4 min
+
+=== HTTPS production: https://87-247-142-229.sslip.io ===
+GET /        -> HTTP 200
+GET /healthz -> HTTP 200  {"model":"opencode-go/deepseek-v4.1-flash","status":"ok","time":"2026-12-15T20:57:08Z"}
+GET :8080 externally -> curl: (7) Failed to connect... (порт закрыт снаружи)
+
+=== GitHub Release: mobile-v0.1.1 ===
+note-ai-v0.1.1.apk  67 039 823 bytes  sha256 fd77fc432f044ad60cb6eac6fd9ecf0f20b3468d35d9ab7b18c33614c6bce3bc
+https://github.com/DarkonGH/aiChallenge10-note-ai/releases/tag/mobile-v0.1.1

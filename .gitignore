@@ -21,7 +21,9 @@ data/
 # editors and OS
 .DS_Store
 *.log
+!results/day31/*.log
 coverage/
 
 # build artifacts
 artifacts/
+results/day31/*.mp4
