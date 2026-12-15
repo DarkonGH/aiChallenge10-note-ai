@@ -28,24 +28,11 @@ jobs:
         working-directory: services/api
         run: go test ./...
 
-      - name: Build web
-        run: |
-          npm ci
-          npm run build:web
+      - name: Install dependencies
+        run: npm ci
 
-      - name: Build API binary (linux/amd64)
-        working-directory: services/api
-        run: |
-          mkdir -p ../../dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath -ldflags="-s -w" -o ../../dist/note-ai ./cmd/server
-
-      - name: Package release
-        run: |
-          mkdir -p release/web
-          cp dist/note-ai release/note-ai
-          cp -r apps/web/dist/. release/web/
-          tar -czf note-ai-release.tgz -C release .
+      - name: Build release bundle
+        run: ./deploy/build-release.sh note-ai-release.tgz
 
       - uses: actions/upload-artifact@v7
         with:
@@ -88,6 +75,9 @@ jobs:
           set -euo pipefail
           sudo install -d -o noteai -g noteai /opt/note-ai /opt/note-ai/data /opt/note-ai/web
           sudo tar -xzf /tmp/note-ai-release.tgz -C /opt/note-ai
+          rm -f /tmp/note-ai-release.tgz
+          sudo chown noteai:noteai /opt/note-ai
+          sudo chmod 755 /opt/note-ai
           sudo chown -R noteai:noteai /opt/note-ai/note-ai /opt/note-ai/web
           sudo chmod +x /opt/note-ai/note-ai
           sudo systemctl restart note-ai

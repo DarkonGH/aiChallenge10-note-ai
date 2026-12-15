@@ -19,8 +19,10 @@ packages/contracts/      openapi.yaml — источник правды для A
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
 apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS)
-deploy/                  bootstrap.sh, systemd-юнит, nginx.conf
-.github/workflows/       ci.yml (тесты/сборка) и deploy.yml (автодеплой на VPS)
+deploy/                  provision.sh (VPS с нуля одной командой), bootstrap.sh,
+                         build-release.sh, systemd-юнит, nginx.conf, nginx-limits.conf
+.github/workflows/       ci.yml (тесты/сборка + артефакты), deploy.yml (автодеплой на VPS),
+                         mobile-release.yml (APK: artifact + GitHub Release на тег)
 results/day31/           отчёт и артефакты Дня 31
 ```
 
@@ -33,6 +35,12 @@ cd services/api && gofmt -w . && go vet ./... && go test ./...
 # TypeScript: типы всех воркспейсов и сборка веба
 npm run typecheck --workspaces
 npm run build:web
+
+# Релизный архив (web + Go linux/amd64): так же собирает deploy.yml
+deploy/build-release.sh note-ai-release.tgz
+
+# VPS с нуля одной командой (секреты из ~/.env или окружения, не из git)
+deploy/provision.sh --host noteai-vps --domain 87-247-142-229.sslip.io --env-file ~/.env
 
 # Мобильный бандл без устройства
 cd apps/mobile && npx expo export --platform android --output-dir /tmp/noteai-expo
@@ -71,8 +79,16 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
 - Go в `services/api/go.mod` требует **1.26**; в workflow `go-version: "1.26"`.
 - Путь с символом `#` (`aiChallenge#10`) ломает Vite/Rollup — проект живёт в
   `/Users/dpetrov/projects/note-ai`.
-- Деплой: push в `main` → GitHub Actions собирает `linux/amd64` бинарь и
-  `web/`, заливает по SSH в `/opt/note-ai`, перезапускает `note-ai.service`
-  и проверяет `/healthz`. Нужны секреты `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
+- Деплой: push в `main` → GitHub Actions собирает релиз через
+  `deploy/build-release.sh` (`linux/amd64` бинарь + `web/`), заливает по SSH
+  в `/opt/note-ai`, перезапускает `note-ai.service` и проверяет `/healthz`.
+  Нужны секреты `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
+- VPS с нуля поднимается `deploy/provision.sh` (ставит nginx/certbot, запускает
+  `bootstrap.sh`, пишет `.env` из env-файла через stdin, выпускает сертификат,
+  собирает и запускает первый релиз). Скрипт идемпотентен и сохраняет
+  HTTPS-конфиг certbot при повторном запуске; секреты в репозиторий не пишутся.
+- APK собирается в `.github/workflows/mobile-release.yml` (EAS local с
+  `EXPO_TOKEN`), артефакт `note-ai-v<version>.apk`; на тег `mobile-v*` —
+  GitHub Release. EAS требует `EAS_NO_VCS=1` из-за SHA-256 репозитория.
 - Переменные на VPS — в `/opt/note-ai/.env` (systemd `EnvironmentFile`):
   **без префикса `export`**.

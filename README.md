@@ -198,71 +198,106 @@ cd apps/mobile && npx expo export --platform android --output-dir /tmp/noteai-ex
 
 ## Мобильное приложение (APK)
 
-Expo Go не используется — собирается нативный APK через EAS Build:
+Expo Go не используется — собирается нативный APK через EAS Build.
+APK собирается автоматически в CI (`.github/workflows/mobile-release.yml`):
+
+- push в `main` с изменениями `apps/mobile/**` или `packages/client-ts/**` —
+  artifact `note-ai-apk-v<version>` (APK + `SHA256SUMS`);
+- тег `mobile-v*` — дополнительно GitHub Release с APK;
+- ручной запуск — `workflow_dispatch`.
+
+Для сборки в GitHub нужен секрет репозитория `EXPO_TOKEN`
+(expo.dev → Settings → Access Tokens, владелец проекта `noteai`).
+Версия APK берётся из `apps/mobile/app.json` (`expo.version`, `android.versionCode`).
+
+Локальная сборка (нужны JDK 17 и Android SDK):
 
 ```bash
-npm install -g eas-cli
 cd apps/mobile
-eas login
-eas init                       # привязывает проект к аккаунту expo.dev
-EXPO_PUBLIC_API_URL=https://<домен> \
-  eas build -p android --profile preview
+EAS_NO_VCS=1 npx --yes eas-cli@latest build -p android --profile preview --local \
+  --non-interactive --output ../../artifacts/note-ai-v$(node -p "require('./app.json').expo.version").apk
+# вариант в облаке EAS:
+eas build -p android --profile preview
 ```
 
-`eas.json` с профилем `preview` лежит в `apps/mobile`. Логин и пароль
-вводятся уже в приложении; `EXPO_PUBLIC_API_TOKEN` нужен только для
-dev-обхода авторизации. Готовый APK устанавливается на Android-устройство
-(Redmi Note 8 Pro). Для добавления планов в календарь приложение попросит
+`EAS_NO_VCS=1` нужен, потому что репозиторий на GitHub в SHA-256 формате:
+EAS ожидает 40-символьный git-хеш и без флага падает.
+`eas.json` с профилем `preview` лежит в `apps/mobile`; адрес прод-API
+прописан в `eas.json` (`EXPO_PUBLIC_API_URL`). Логин и пароль вводятся
+уже в приложении; `EXPO_PUBLIC_API_TOKEN` нужен только для dev-обхода
+авторизации. Для добавления планов в календарь приложение попросит
 разрешение на доступ к календарю.
 
 ## Деплой на VPS
 
-VPS: `rypqaqzj.serv-dns.ru`, 1 vCPU / 1 GB RAM, Ubuntu. Ollama туда не влезает,
-поэтому в продакшене используется облачная модель.
+VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичный
+адрес `https://87-247-142-229.sslip.io` (sslip.io резолвится в IP; хост
+провайдера `rypgaqzj.serv-dns.ru` в DNS не резолвился). Ollama туда не
+влезает, поэтому в продакшене используется облачная модель.
 
 ```
 /opt/note-ai/
 ├── note-ai          # бинарь linux/amd64
 ├── web/             # собранный React
 ├── data/notes.db    # SQLite
-└── .env             # ключи и настройки (chmod 600)
+└── .env             # ключи и настройки (chmod 600, только на сервере)
 ```
 
-Один раз на сервере (под root):
+### Подъём с нуля одной командой
+
+С ноутбука (нужен SSH-доступ под root по ключу; для первого запуска —
+`deploy/provision.sh --host root@<IP> --ssh-key ~/.ssh/noteai_deploy`):
 
 ```bash
-apt install -y nginx certbot python3-certbot-nginx
-scp -r deploy root@<VPS>:/root/note-ai-deploy
-ssh root@<VPS> 'NOTEAI_DOMAIN=<домен> bash /root/note-ai-deploy/bootstrap.sh'
-# заполнить /opt/note-ai/.env (OPENAI_API_KEY, NOTEAI_REGISTRATION_CODE, ...)
-# HTTPS один раз: certbot --nginx -d <домен>
+deploy/provision.sh --host noteai-vps --domain 87-247-142-229.sslip.io --env-file ~/.env
 ```
 
-Скрипт создаёт пользователя `noteai`, каталоги, systemd-юнит
-`deploy/note-ai.service`, заготовку `.env` с `NOTEAI_REGISTRATION=code`
-и плейсхолдером кода приглашения, а также сайт nginx
-`/etc/nginx/sites-enabled/note-ai.conf` с доменом из `NOTEAI_DOMAIN`
-(по умолчанию `_` — любой домен/IP).
+Скрипт идемпотентен и делает всё сам:
 
-Дальше — автоматический деплой через GitHub Actions
-(`.github/workflows/deploy.yml`): на каждый push в `main` workflow
+1. проверяет SSH и ставит `nginx`, `certbot`, `python3-certbot-nginx`;
+2. копирует `deploy/` на сервер (без `.DS_Store`/`._*`);
+3. запускает `deploy/bootstrap.sh`: пользователь `noteai`, каталоги,
+   systemd-юнит `deploy/note-ai.service`, сайт nginx и лимиты запросов,
+   удаляет дефолтный сайт; если HTTPS уже настроен certbot — не трогает его;
+4. пишет `/opt/note-ai/.env` из локального env-файла или окружения
+   (`OPENAI_API_KEY` обязателен, остальное — значения по умолчанию;
+   `NOTEAI_REGISTRATION_CODE` при режиме `code` генерируется сам);
+   секреты передаются по SSH через stdin и не попадают в git/логи;
+5. выпускает сертификат Let's Encrypt через `certbot --nginx --redirect`
+   (если его ещё нет);
+6. собирает релиз `deploy/build-release.sh` (веб + статический Go бинарь
+   `linux/amd64` в `note-ai-release.tgz`), заливает, распаковывает,
+   перезапускает `note-ai` и ждёт `/healthz`;
+7. проверяет `/healthz` по публичному HTTPS-адресу.
+
+`--domain` можно не указывать для IPv4-хоста — тогда используется
+`<ip-с-дефисами>.sslip.io`. Флаги `--skip-tls` (HTTP без certbot) и
+`--skip-build` (только подготовить сервер) — для отладки.
+
+### Автодеплой по push в main
+
+`.github/workflows/deploy.yml`: на каждый push в `main` (и вручную через
+`workflow_dispatch`) workflow
 
 1. запускает `go test ./...`;
-2. собирает веб (`npm run build:web`);
-3. собирает статический бинарь `linux/amd64` (`CGO_ENABLED=0`);
-4. упаковывает `note-ai` + `web/` в `note-ai-release.tgz`;
-5. по SSH загружает архив на VPS, распаковывает в `/opt/note-ai`,
+2. вызывает `deploy/build-release.sh note-ai-release.tgz` — сборка веба,
+   статического бинаря `linux/amd64` (`CGO_ENABLED=0`) и архива;
+3. загружает `note-ai-release.tgz` как artifact релиза;
+4. по SSH копирует архив в `/tmp`, распаковывает в `/opt/note-ai`,
    перезапускает `systemctl restart note-ai` и ждёт `GET /healthz`.
 
 Секреты репозитория (Settings → Secrets and variables → Actions):
 
 | Секрет | Значение |
 |---|---|
-| `VPS_HOST` | IP или домен VPS |
-| `VPS_USER` | пользователь с SSH-доступом и `sudo` без пароля (например `root`) |
+| `VPS_HOST` | IP VPS (`87.247.142.229`) |
+| `VPS_USER` | пользователь с SSH-доступом (например `root`) |
 | `VPS_SSH_KEY` | приватный ed25519-ключ для входа на VPS |
+| `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
 
-Ключ облачной модели и токен API живут только в `/opt/note-ai/.env` на VPS.
+Ключ облачной модели и остальные переменные живут только в
+`/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).
+Шаблон — `.env.example` с плейсхолдерами.
 
 nginx (`deploy/nginx.conf`) отдаёт статику веба и проксирует `/api/*` и
 `/healthz` на `127.0.0.1:8080` с `proxy_buffering off`, чтобы SSE не буферизовался
@@ -276,8 +311,9 @@ nginx (`deploy/nginx.conf`) отдаёт статику веба и прокси
 - `limit_req` по IP: `5r/m` на `/api/v1/auth/login|register`, `20r/m` на
   `/api/v1/plans/parse`, ответ при превышении — `429`.
 
-CI (`.github/workflows/ci.yml`) дополнительно проверяет типы воркспейсов и
-сборку Metro-бандла мобильного приложения.
+CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов, сборка веба
+(artifact `note-ai-web`) и Metro-бандл мобильного приложения
+(artifact `note-ai-mobile-bundle`). APK — отдельный workflow `mobile-release.yml`.
 
 ## Ограничения
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# One-time VPS bootstrap for Note AI. Run as root on the server:
-#   sudo bash deploy/bootstrap.sh
-# It creates the service user, directories, the systemd unit and a .env stub.
+# Серверная часть настройки VPS Note AI. Запускается от root.
+# Обычно вызывается из deploy/provision.sh (одна команда с ноутбука), но можно и вручную:
+#   apt-get install -y nginx certbot python3-certbot-nginx
+#   NOTEAI_DOMAIN=<домен> bash deploy/bootstrap.sh
+# Скрипт идемпотентен: повторный запуск ничего не ломает и не затирает HTTPS-конфиг.
 set -euo pipefail
 
 APP_DIR=/opt/note-ai
@@ -9,6 +11,11 @@ SERVICE_USER=noteai
 
 if [ "$(id -u)" -ne 0 ]; then
 	echo "bootstrap: run as root" >&2
+	exit 1
+fi
+
+if ! command -v nginx >/dev/null 2>&1; then
+	echo "bootstrap: nginx is not installed; run apt-get install -y nginx certbot python3-certbot-nginx" >&2
 	exit 1
 fi
 
@@ -41,21 +48,27 @@ fi
 
 install -m 0644 "$(dirname "$0")/note-ai.service" /etc/systemd/system/note-ai.service
 systemctl daemon-reload
-systemctl enable note-ai
+systemctl enable note-ai >/dev/null
 
-if [ -f "$(dirname "$0")/nginx.conf" ]; then
-	NGINX_DOMAIN="${NOTEAI_DOMAIN:-_}"
-	install -d /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
-	sed "s/__NOTEAI_DOMAIN__/$NGINX_DOMAIN/" "$(dirname "$0")/nginx.conf" \
+NGINX_DOMAIN="${NOTEAI_DOMAIN:-_}"
+SITE=/etc/nginx/sites-available/note-ai.conf
+CERT_FILE="/etc/letsencrypt/live/$NGINX_DOMAIN/fullchain.pem"
+
+install -d /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
+if [ -f "$SITE" ] && grep -q 'managed by Certbot' "$SITE" && [ -f "$CERT_FILE" ]; then
+	# Конфиг уже переписан certbot под HTTPS (443 + редирект с 80) — не трогаем.
+	echo "bootstrap: nginx site already has HTTPS (certbot), keeping as is"
+else
+	sed "s/__NOTEAI_DOMAIN__/$NGINX_DOMAIN/g" "$(dirname "$0")/nginx.conf" \
 		> /etc/nginx/sites-available/note-ai.conf
-	ln -sf /etc/nginx/sites-available/note-ai.conf /etc/nginx/sites-enabled/note-ai.conf
-	install -m 0644 "$(dirname "$0")/nginx-limits.conf" /etc/nginx/conf.d/note-ai-limits.conf
 	echo "bootstrap: nginx site installed for '$NGINX_DOMAIN'"
-	if command -v nginx >/dev/null 2>&1; then
-		nginx -t && systemctl reload nginx || true
-	fi
-	echo "bootstrap: HTTPS one-time: certbot --nginx -d $NGINX_DOMAIN"
 fi
+ln -sf "$SITE" /etc/nginx/sites-enabled/note-ai.conf
+rm -f /etc/nginx/sites-enabled/default
+install -m 0644 "$(dirname "$0")/nginx-limits.conf" /etc/nginx/conf.d/note-ai-limits.conf
 
-echo "bootstrap: done. Deploy the first release with GitHub Actions, then:"
-echo "  systemctl start note-ai && curl -fsS http://127.0.0.1:8080/healthz"
+nginx -t
+systemctl enable nginx >/dev/null 2>&1 || true
+systemctl reload nginx 2>/dev/null || systemctl restart nginx
+
+echo "bootstrap: done (user=$SERVICE_USER, app=$APP_DIR, domain=$NGINX_DOMAIN)"

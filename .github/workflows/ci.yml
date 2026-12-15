@@ -33,6 +33,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck --workspaces
       - run: npm run build:web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: note-ai-web
+          path: apps/web/dist
+          retention-days: 7
 
   mobile:
     name: Mobile bundle
@@ -46,4 +51,9 @@ jobs:
       - run: npm ci
       - name: Bundle the Expo app with Metro
         working-directory: apps/mobile
-        run: npx expo export --platform android --output-dir /tmp/noteai-expo
+        run: npx expo export --platform android --output-dir ../../artifacts/mobile-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: note-ai-mobile-bundle
+          path: artifacts/mobile-bundle
+          retention-days: 7
