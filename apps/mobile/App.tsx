@@ -314,7 +314,7 @@ export default function App() {
         <View style={styles.flex}>
           <View style={styles.searchRow}>
             <TextInput
-              style={styles.input}
+              style={[styles.input, styles.searchInput]}
               placeholder="поиск по заметкам"
               placeholderTextColor={colors.faint}
               value={query}

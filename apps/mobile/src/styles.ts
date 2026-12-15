@@ -59,22 +59,23 @@ export const styles = StyleSheet.create({
     backgroundColor: "rgba(90,169,255,0.1)",
     borderColor: "rgba(90,169,255,0.35)",
   },
-  bannerText: { color: "#ffb3b3", fontSize: 13 },
-  bannerInfoText: { color: "#b9d6ff", fontSize: 13 },
+  bannerText: { color: "#ffb3b3", fontSize: 14 },
+  bannerInfoText: { color: "#b9d6ff", fontSize: 14 },
 
   searchRow: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
   input: {
-    flex: 1,
     backgroundColor: colors.panel2,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 10,
+    borderRadius: 12,
     color: colors.text,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    minHeight: 52,
+    fontSize: 17,
   },
-  bodyInput: { minHeight: 110, textAlignVertical: "top" },
+  searchInput: { flex: 1 },
+  bodyInput: { minHeight: 120, textAlignVertical: "top" },
   primary: {
     backgroundColor: colors.accent,
     borderRadius: 10,
@@ -84,7 +85,7 @@ export const styles = StyleSheet.create({
     minWidth: 84,
     paddingVertical: 10,
   },
-  primaryText: { color: "#08101c", fontWeight: "700", fontSize: 14 },
+  primaryText: { color: "#08101c", fontWeight: "700", fontSize: 15 },
   stop: { backgroundColor: colors.danger },
   disabled: { opacity: 0.45 },
 
@@ -129,7 +130,7 @@ export const styles = StyleSheet.create({
     borderTopColor: colors.border,
     alignItems: "flex-end",
   },
-  askInput: { maxHeight: 120, paddingTop: 10 },
+  askInput: { flex: 1, maxHeight: 140, paddingTop: 12 },
 
   modalBackdrop: { flex: 1, backgroundColor: "rgba(4,7,12,0.75)", justifyContent: "flex-end" },
   modal: {
@@ -157,13 +158,13 @@ export const styles = StyleSheet.create({
   dangerText: { color: colors.danger },
 
   // Auth
-  authWrap: { flex: 1, paddingHorizontal: 20, paddingTop: 72 },
+  authWrap: { flexGrow: 1, paddingHorizontal: 18, paddingTop: 56, paddingBottom: 32, justifyContent: "center" },
   authCard: {
     backgroundColor: colors.panel,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 18,
-    padding: 18,
+    padding: 20,
     gap: 12,
   },
   authBrand: { alignItems: "center", marginBottom: 4 },
@@ -177,11 +178,12 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
-  modeBtn: { flex: 1, paddingVertical: 9, borderRadius: 9, alignItems: "center" },
+  modeBtn: { flex: 1, paddingVertical: 12, borderRadius: 9, alignItems: "center" },
   modeBtnActive: { backgroundColor: "#24344d" },
-  modeText: { color: colors.muted, fontSize: 14 },
+  modeText: { color: colors.muted, fontSize: 15 },
   modeTextActive: { color: colors.text, fontWeight: "600" },
-  fieldLabel: { color: colors.muted, fontSize: 12 },
+  fieldLabel: { color: colors.muted, fontSize: 13 },
+  passwordRow: { flexDirection: "row", gap: 8, alignItems: "center" },
   linkText: { color: colors.muted, fontSize: 12, textAlign: "center", textDecorationLine: "underline" },
 
   // Plans

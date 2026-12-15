@@ -165,7 +165,7 @@ export function PlansTab({ client }: Props) {
       <Text style={styles.fieldLabel}>Новый план — напиши обычной фразой</Text>
       <View style={styles.searchRow}>
         <TextInput
-          style={styles.input}
+          style={[styles.input, styles.searchInput]}
           placeholder="к стоматологу в среду в 14:00"
           placeholderTextColor={colors.faint}
           value={phrase}

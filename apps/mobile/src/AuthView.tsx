@@ -15,6 +15,7 @@ export function AuthView({ client, onAuth, notice }: Props) {
   const [handle, setHandle] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,16 +81,22 @@ export function AuthView({ client, onAuth, notice }: Props) {
         />
 
         <Text style={styles.fieldLabel}>Пароль</Text>
-        <TextInput
-          style={styles.input}
-          secureTextEntry
-          autoCapitalize="none"
-          placeholder="минимум 6 символов"
-          placeholderTextColor={colors.faint}
-          value={password}
-          onChangeText={setPassword}
-          onSubmitEditing={() => void submit()}
-        />
+        <View style={styles.passwordRow}>
+          <TextInput
+            style={[styles.input, styles.searchInput]}
+            secureTextEntry={!showPassword}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="минимум 6 символов"
+            placeholderTextColor={colors.faint}
+            value={password}
+            onChangeText={setPassword}
+            onSubmitEditing={() => void submit()}
+          />
+          <Pressable style={styles.ghost} onPress={() => setShowPassword((v) => !v)}>
+            <Text style={styles.ghostText}>{showPassword ? "Скрыть" : "Показать"}</Text>
+          </Pressable>
+        </View>
 
         {mode === "register" && (
           <>
