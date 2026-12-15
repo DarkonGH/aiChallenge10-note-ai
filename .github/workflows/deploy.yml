@@ -11,86 +11,44 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26"
-          cache-dependency-path: services/api/go.sum
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Test API
-        working-directory: services/api
-        run: go test ./...
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build release bundle
-        run: ./deploy/build-release.sh note-ai-release.tgz
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release
-          path: note-ai-release.tgz
-          retention-days: 7
+    uses: ./.github/workflows/build-release.yml
 
   deploy:
-    name: Deploy to VPS
+    name: Deploy to VPS (Ansible)
     needs: build
     runs-on: ubuntu-latest
     environment: production
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           name: release
 
-      - name: Configure SSH
+      - name: Install Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible
+
+      - name: Configure SSH key
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
 
-      - name: Upload release
+      - name: Run Ansible release
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-        run: scp -i ~/.ssh/id_deploy note-ai-release.tgz "$VPS_USER@$VPS_HOST:/tmp/note-ai-release.tgz"
-
-      - name: Install and restart service
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
+          NOTEAI_DOMAIN: ${{ secrets.NOTEAI_DOMAIN }}
         run: |
-          ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          sudo install -d -o noteai -g noteai /opt/note-ai /opt/note-ai/data /opt/note-ai/web
-          sudo tar -xzf /tmp/note-ai-release.tgz -C /opt/note-ai
-          rm -f /tmp/note-ai-release.tgz
-          sudo chown noteai:noteai /opt/note-ai
-          sudo chmod 755 /opt/note-ai
-          sudo chown -R noteai:noteai /opt/note-ai/note-ai /opt/note-ai/web
-          sudo chmod +x /opt/note-ai/note-ai
-          sudo systemctl restart note-ai
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/healthz; then
-              echo
-              echo "deploy: service is healthy"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "deploy: healthcheck failed" >&2
-          sudo systemctl --no-pager status note-ai || true
-          sudo journalctl -u note-ai -n 40 --no-pager || true
-          exit 1
-          REMOTE
+          ANSIBLE_CONFIG=deploy/ansible/ansible.cfg ansible-playbook \
+            -i "$VPS_HOST," \
+            -u "$VPS_USER" \
+            --private-key ~/.ssh/id_deploy \
+            deploy/ansible/playbook.yml \
+            --tags release \
+            -e "domain=$NOTEAI_DOMAIN" \
+            -e "release_tgz=$PWD/note-ai-release.tgz"

@@ -14,7 +14,7 @@
 | Мобильное приложение | `apps/mobile` | Expo SDK 58 / React Native 0.88, Android APK |
 | Общий клиент API | `packages/client-ts` | TypeScript-клиент + парсер SSE |
 | Общий контракт | `packages/contracts` | OpenAPI 3.1 (`openapi.yaml`) |
-| Инфраструктура | `deploy`, `.github/workflows` | nginx, systemd, GitHub Actions → VPS |
+| Инфраструктура | `deploy`, `.github/workflows` | Ansible, nginx, systemd, GitHub Actions → VPS |
 
 ```text
                  общий контракт: packages/contracts/openapi.yaml
@@ -243,67 +243,73 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 └── .env             # ключи и настройки (chmod 600, только на сервере)
 ```
 
-### Подъём с нуля одной командой
+### Провижининг и деплой через Ansible
 
-С ноутбука (нужен SSH-доступ под root по ключу; для первого запуска —
-`deploy/provision.sh --host root@<IP> --ssh-key ~/.ssh/noteai_deploy`):
+Вся работа с сервером идёт **только из GitHub Actions** — локальные скрипты
+подготовки не нужны. Плейбук `deploy/ansible/playbook.yml` с тегами
+`provision` и `release` и шаблонами в `deploy/ansible/templates/`:
 
-```bash
-deploy/provision.sh --host noteai-vps --domain 87-247-142-229.sslip.io --env-file ~/.env
-```
+- `note-ai.env.j2` — `/opt/note-ai/.env` (0600, `no_log`, значения из секретов
+  и переменных GitHub Actions);
+- `note-ai.service.j2` — systemd-юнит `note-ai`;
+- `nginx.conf.j2` — сайт nginx: статика `/opt/note-ai/web`, прокси `/api/` и
+  `/healthz` на `127.0.0.1:8080`, HTTPS-конфиг и ACME-локация;
+- `nginx-limits.conf.j2` — `map` и `limit_req` зоны для чувствительных ручек.
 
-Скрипт идемпотентен и делает всё сам:
+Первый подъём или пересоздание VPS — workflow **`provision`**
+(Actions → `provision` → Run workflow). Он собирает релиз
+(`build-release.yml` → `deploy/build-release.sh`) и запускает Ansible с
+тегами `provision,release`:
 
-1. проверяет SSH и ставит `nginx`, `certbot`, `python3-certbot-nginx`;
-2. копирует `deploy/` на сервер (без `.DS_Store`/`._*`);
-3. запускает `deploy/bootstrap.sh`: пользователь `noteai`, каталоги,
-   systemd-юнит `deploy/note-ai.service`, сайт nginx и лимиты запросов,
-   удаляет дефолтный сайт; если HTTPS уже настроен certbot — не трогает его;
-4. пишет `/opt/note-ai/.env` из локального env-файла или окружения
-   (`OPENAI_API_KEY` обязателен, остальное — значения по умолчанию;
-   `NOTEAI_REGISTRATION_CODE` при режиме `code` генерируется сам);
-   секреты передаются по SSH через stdin и не попадают в git/логи;
-5. выпускает сертификат Let's Encrypt через `certbot --nginx --redirect`
-   (если его ещё нет);
-6. собирает релиз `deploy/build-release.sh` (веб + статический Go бинарь
-   `linux/amd64` в `note-ai-release.tgz`), заливает, распаковывает,
-   перезапускает `note-ai` и ждёт `/healthz`;
-7. проверяет `/healthz` по публичному HTTPS-адресу.
+1. ставит `nginx`, `certbot`, `python3-certbot-nginx`, `curl`, `ca-certificates`;
+2. создаёт системного пользователя `noteai`, каталоги `/opt/note-ai/{data,web}`
+   и `/var/www/letsencrypt`;
+3. рендерит `/opt/note-ai/.env` из секретов `OPENAI_API_KEY`,
+   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*` (в git и логи не попадают);
+4. ставит systemd-юнит `note-ai`, сайт nginx и лимиты, удаляет дефолтный сайт;
+5. если сертификата Let's Encrypt ещё нет: рендерит HTTP-конфиг с ACME-локацией,
+   выпускает сертификат `certbot certonly --webroot`, затем рендерит HTTPS-конфиг
+   с редиректом HTTP → HTTPS; если сертификат уже есть — сразу HTTPS;
+6. копирует и распаковывает релиз в `/opt/note-ai`, перезапускает `note-ai` и
+   проверяет `/healthz` локально и по публичному HTTPS-адресу.
 
-`--domain` можно не указывать для IPv4-хоста — тогда используется
-`<ip-с-дефисами>.sslip.io`. Флаги `--skip-tls` (HTTP без certbot) и
-`--skip-build` (только подготовить сервер) — для отладки.
+Плейбук идемпотентен: повторный запуск не перевыпускает сертификат и
+сохраняет данные в `/opt/note-ai/data/notes.db`. Домен в репозитории не
+хранится: он задаётся секретом `NOTEAI_DOMAIN` (в текущем деплое —
+`87-247-142-229.sslip.io`, sslip.io резолвится в IP VPS). При ручном запуске
+`provision` домен можно переопределить входным параметром `domain`.
 
-### Автодеплой по push в main
+Автодеплой — workflow **`deploy`** (push в `main` или `workflow_dispatch`):
+вызывает переиспользуемый `build-release.yml` (Go-тесты, `npm ci`, сборка веба
+и статического бинаря `linux/amd64` в `note-ai-release.tgz`), затем запускает
+Ansible с тегом `release`: копирует архив, распаковывает в `/opt/note-ai`,
+выставляет владельца `noteai`, перезапускает `note-ai` и ждёт `/healthz`.
 
-`.github/workflows/deploy.yml`: на каждый push в `main` (и вручную через
-`workflow_dispatch`) workflow
+Секреты и переменные репозитория (Settings → Secrets and variables → Actions):
 
-1. запускает `go test ./...`;
-2. вызывает `deploy/build-release.sh note-ai-release.tgz` — сборка веба,
-   статического бинаря `linux/amd64` (`CGO_ENABLED=0`) и архива;
-3. загружает `note-ai-release.tgz` как artifact релиза;
-4. по SSH копирует архив в `/tmp`, распаковывает в `/opt/note-ai`,
-   перезапускает `systemctl restart note-ai` и ждёт `GET /healthz`.
-
-Секреты репозитория (Settings → Secrets and variables → Actions):
-
-| Секрет | Значение |
-|---|---|
-| `VPS_HOST` | IP VPS (`87.247.142.229`) |
-| `VPS_USER` | пользователь с SSH-доступом (например `root`) |
-| `VPS_SSH_KEY` | приватный ed25519-ключ для входа на VPS |
-| `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
+| Тип | Имя | Значение |
+|---|---|---|
+| Secret | `VPS_HOST` | IP VPS (`87.247.142.229`) |
+| Secret | `VPS_USER` | пользователь с SSH-доступом (`root`) |
+| Secret | `VPS_SSH_KEY` | приватный ed25519-ключ для входа на VPS |
+| Secret | `OPENAI_API_KEY` | ключ облачной модели (пишется только в `.env` на VPS) |
+| Secret | `NOTEAI_REGISTRATION_CODE` | код приглашения для регистрации (`code`-режим) |
+| Secret | `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
+| Secret | `NOTEAI_DOMAIN` | домен для nginx, certbot и healthcheck (`87-247-142-229.sslip.io`) |
+| Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
+| Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
+| Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
 
 Ключ облачной модели и остальные переменные живут только в
 `/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).
 Шаблон — `.env.example` с плейсхолдерами.
 
-nginx (`deploy/nginx.conf`) отдаёт статику веба и проксирует `/api/*` и
-`/healthz` на `127.0.0.1:8080` с `proxy_buffering off`, чтобы SSE не буферизовался
-(плюс бэкенд отдаёт `X-Accel-Buffering: no`). HTTPS — через `certbot --nginx`.
+nginx (`deploy/ansible/templates/nginx.conf.j2`) отдаёт статику веба и
+проксирует `/api/*` и `/healthz` на `127.0.0.1:8080` с `proxy_buffering off`,
+чтобы SSE не буферизовался (плюс бэкенд отдаёт `X-Accel-Buffering: no`).
+HTTPS — сертификат Let's Encrypt (webroot, автопродление `certbot.timer`).
 
-Безопасность на прокси (`deploy/nginx.conf`, `deploy/nginx-limits.conf`):
+Безопасность на прокси (`nginx.conf.j2`, `nginx-limits.conf.j2`):
 
 - `server_tokens off`, `client_max_body_size 1m`;
 - заголовки `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,

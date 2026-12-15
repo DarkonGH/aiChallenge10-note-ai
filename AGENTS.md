@@ -19,9 +19,14 @@ packages/contracts/      openapi.yaml — источник правды для A
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
 apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS)
-deploy/                  provision.sh (VPS с нуля одной командой), bootstrap.sh,
-                         build-release.sh, systemd-юнит, nginx.conf, nginx-limits.conf
-.github/workflows/       ci.yml (тесты/сборка + артефакты), deploy.yml (автодеплой на VPS),
+deploy/                  build-release.sh (релизный архив web + Go linux/amd64)
+  ansible/               playbook.yml (теги provision и release), ansible.cfg
+    templates/           note-ai.env.j2, note-ai.service.j2,
+                         nginx.conf.j2, nginx-limits.conf.j2
+.github/workflows/       ci.yml (тесты/сборка + артефакты),
+                         build-release.yml (reusable сборка релиза),
+                         deploy.yml (release-тег Ansible на push в main),
+                         provision.yml (workflow_dispatch: провижининг + релиз),
                          mobile-release.yml (APK: artifact + GitHub Release на тег)
 results/day31/           отчёт и артефакты Дня 31
 ```
@@ -39,8 +44,9 @@ npm run build:web
 # Релизный архив (web + Go linux/amd64): так же собирает deploy.yml
 deploy/build-release.sh note-ai-release.tgz
 
-# VPS с нуля одной командой (секреты из ~/.env или окружения, не из git)
-deploy/provision.sh --host noteai-vps --domain 87-247-142-229.sslip.io --env-file ~/.env
+# Проверка синтаксиса Ansible (локально нужен только ansible-core; сам деплой — в Actions)
+brew install ansible
+ansible-playbook --syntax-check deploy/ansible/playbook.yml
 
 # Мобильный бандл без устройства
 cd apps/mobile && npx expo export --platform android --output-dir /tmp/noteai-expo
@@ -79,14 +85,27 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
 - Go в `services/api/go.mod` требует **1.26**; в workflow `go-version: "1.26"`.
 - Путь с символом `#` (`aiChallenge#10`) ломает Vite/Rollup — проект живёт в
   `/Users/dpetrov/projects/note-ai`.
-- Деплой: push в `main` → GitHub Actions собирает релиз через
-  `deploy/build-release.sh` (`linux/amd64` бинарь + `web/`), заливает по SSH
-  в `/opt/note-ai`, перезапускает `note-ai.service` и проверяет `/healthz`.
-  Нужны секреты `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
-- VPS с нуля поднимается `deploy/provision.sh` (ставит nginx/certbot, запускает
-  `bootstrap.sh`, пишет `.env` из env-файла через stdin, выпускает сертификат,
-  собирает и запускает первый релиз). Скрипт идемпотентен и сохраняет
-  HTTPS-конфиг certbot при повторном запуске; секреты в репозиторий не пишутся.
+- Деплой и провижининг VPS — **только через Ansible из GitHub Actions**
+  (`deploy/ansible/playbook.yml`, теги `provision` и `release`); локальных
+  скриптов провижининга нет.
+  - `build-release.yml` (reusable): Go-тесты, `npm ci`,
+    `deploy/build-release.sh note-ai-release.tgz`, artifact `release`.
+  - `deploy.yml` (push в `main` / `workflow_dispatch`): `--tags release` —
+    копирует архив, распаковывает в `/opt/note-ai`, перезапускает `note-ai`,
+    проверяет `/healthz` локально и по HTTPS.
+  - `provision.yml` (`workflow_dispatch`, input `domain`): `--tags provision,release` —
+    пакеты nginx/certbot, пользователь `noteai`, каталоги, `.env` из секретов,
+    systemd-юнит, nginx + TLS (двухфазный certbot webroot), первый релиз.
+  - Секреты: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `OPENAI_API_KEY`,
+    `NOTEAI_REGISTRATION_CODE`, `EXPO_TOKEN`, `NOTEAI_DOMAIN` (домен для
+    nginx/certbot; входной параметр `domain` в `provision` его переопределяет);
+    переменные: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EXTRA_HEADERS`.
+  - Домен в workflow и плейбуке не хардкодится: плейбук падает на assert,
+    если `domain`/`NOTEAI_DOMAIN` пустой.
+  - Секреты читаются `lookup('env', ...)` на раннере и пишутся только в
+    `/opt/note-ai/.env` (0600, `no_log: true`); в git/логи не попадают.
+  - Шаблоны nginx/юнита — в `deploy/ansible/templates/`; старых статических
+    `deploy/nginx.conf`, `deploy/note-ai.service`, `bootstrap.sh`, `provision.sh` нет.
 - APK собирается в `.github/workflows/mobile-release.yml` (EAS local с
   `EXPO_TOKEN`), артефакт `note-ai-v<version>.apk`; на тег `mobile-v*` —
   GitHub Release. EAS требует `EAS_NO_VCS=1` из-за SHA-256 репозитория.

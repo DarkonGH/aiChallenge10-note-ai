@@ -1,0 +1,35 @@
+name: build-release
+
+on:
+  workflow_call:
+
+jobs:
+  build:
+    name: Test and build release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          cache-dependency-path: services/api/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Test API
+        working-directory: services/api
+        run: go test ./...
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build release bundle
+        run: ./deploy/build-release.sh note-ai-release.tgz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: note-ai-release.tgz
+          retention-days: 7

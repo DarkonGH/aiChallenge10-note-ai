@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Собирает релиз Note AI: Linux-бинарник API + статика веба в один архив.
-# Используется и в GitHub Actions (deploy.yml), и в deploy/provision.sh.
+# Используется в GitHub Actions: build-release.yml (deploy.yml / provision.yml).
 #
 #   deploy/build-release.sh [output.tgz]
 #
