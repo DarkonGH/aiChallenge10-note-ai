@@ -1,11 +1,38 @@
 # Note AI: статика веба + прокси API на 127.0.0.1:8080.
-# Домен подставляется bootstrap.sh (переменная NOTEAI_DOMAIN) вместо __NOTEAI_DOMAIN__.
-# HTTPS добавляется один раз: certbot --nginx -d <домен>
+# Генерируется Ansible (deploy/ansible/playbook.yml, шаблон nginx.conf.j2).
+# Домен: {{ noteai_domain }}; сертификат Let's Encrypt выпускается certbot (webroot).
 # Лимиты запросов (zone noteai_auth / noteai_parse) лежат в nginx-limits.conf.
+{% if ssl_enabled %}
 server {
     listen 80;
     listen [::]:80;
-    server_name __NOTEAI_DOMAIN__;
+    server_name {{ noteai_domain }};
+
+    server_tokens off;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+{% endif %}
+
+server {
+{% if ssl_enabled %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    ssl_certificate /etc/letsencrypt/live/{{ noteai_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ noteai_domain }}/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+{% else %}
+    listen 80;
+    listen [::]:80;
+{% endif %}
+    server_name {{ noteai_domain }};
 
     server_tokens off;
     client_max_body_size 1m;
@@ -20,6 +47,13 @@ server {
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     add_header Strict-Transport-Security "max-age=31536000" always;
+
+{% if not ssl_enabled %}
+    # ACME challenge до выпуска сертификата.
+    location /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+    }
+{% endif %}
 
     # API: SSE-стрим /api/v1/ask не буферизуем, иначе ответ придёт одним куском.
     # Лимиты применяются через map в nginx-limits.conf: пустой ключ = без лимита.

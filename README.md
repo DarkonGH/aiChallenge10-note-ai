@@ -14,7 +14,7 @@
 | Мобильное приложение | `apps/mobile` | Expo SDK 58 / React Native 0.88, Android APK |
 | Общий клиент API | `packages/client-ts` | TypeScript-клиент + парсер SSE |
 | Общий контракт | `packages/contracts` | OpenAPI 3.1 (`openapi.yaml`) |
-| Инфраструктура | `deploy`, `.github/workflows` | nginx, systemd, GitHub Actions → VPS |
+| Инфраструктура | `deploy`, `.github/workflows` | Ansible, nginx, systemd, GitHub Actions → VPS |
 
 ```text
                  общий контракт: packages/contracts/openapi.yaml
@@ -198,77 +198,118 @@ cd apps/mobile && npx expo export --platform android --output-dir /tmp/noteai-ex
 
 ## Мобильное приложение (APK)
 
-Expo Go не используется — собирается нативный APK через EAS Build:
+Expo Go не используется — собирается нативный APK через EAS Build.
+APK собирается автоматически в CI (`.github/workflows/mobile-release.yml`):
+
+- push в `main` с изменениями `apps/mobile/**` или `packages/client-ts/**` —
+  artifact `note-ai-apk-v<version>` (APK + `SHA256SUMS`);
+- тег `mobile-v*` — дополнительно GitHub Release с APK;
+- ручной запуск — `workflow_dispatch`.
+
+Для сборки в GitHub нужен секрет репозитория `EXPO_TOKEN`
+(expo.dev → Settings → Access Tokens, владелец проекта `noteai`).
+Версия APK берётся из `apps/mobile/app.json` (`expo.version`, `android.versionCode`).
+
+Локальная сборка (нужны JDK 17 и Android SDK):
 
 ```bash
-npm install -g eas-cli
 cd apps/mobile
-eas login
-eas init                       # привязывает проект к аккаунту expo.dev
-EXPO_PUBLIC_API_URL=https://<домен> \
-  eas build -p android --profile preview
+EAS_NO_VCS=1 npx --yes eas-cli@latest build -p android --profile preview --local \
+  --non-interactive --output ../../artifacts/note-ai-v$(node -p "require('./app.json').expo.version").apk
+# вариант в облаке EAS:
+eas build -p android --profile preview
 ```
 
-`eas.json` с профилем `preview` лежит в `apps/mobile`. Логин и пароль
-вводятся уже в приложении; `EXPO_PUBLIC_API_TOKEN` нужен только для
-dev-обхода авторизации. Готовый APK устанавливается на Android-устройство
-(Redmi Note 8 Pro). Для добавления планов в календарь приложение попросит
+`EAS_NO_VCS=1` нужен, потому что репозиторий на GitHub в SHA-256 формате:
+EAS ожидает 40-символьный git-хеш и без флага падает.
+`eas.json` с профилем `preview` лежит в `apps/mobile`; адрес прод-API
+прописан в `eas.json` (`EXPO_PUBLIC_API_URL`). Логин и пароль вводятся
+уже в приложении; `EXPO_PUBLIC_API_TOKEN` нужен только для dev-обхода
+авторизации. Для добавления планов в календарь приложение попросит
 разрешение на доступ к календарю.
 
 ## Деплой на VPS
 
-VPS: `rypqaqzj.serv-dns.ru`, 1 vCPU / 1 GB RAM, Ubuntu. Ollama туда не влезает,
-поэтому в продакшене используется облачная модель.
+VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичный
+адрес `https://87-247-142-229.sslip.io` (sslip.io резолвится в IP; хост
+провайдера `rypgaqzj.serv-dns.ru` в DNS не резолвился). Ollama туда не
+влезает, поэтому в продакшене используется облачная модель.
 
 ```
 /opt/note-ai/
 ├── note-ai          # бинарь linux/amd64
 ├── web/             # собранный React
 ├── data/notes.db    # SQLite
-└── .env             # ключи и настройки (chmod 600)
+└── .env             # ключи и настройки (chmod 600, только на сервере)
 ```
 
-Один раз на сервере (под root):
+### Провижининг и деплой через Ansible
 
-```bash
-apt install -y nginx certbot python3-certbot-nginx
-scp -r deploy root@<VPS>:/root/note-ai-deploy
-ssh root@<VPS> 'NOTEAI_DOMAIN=<домен> bash /root/note-ai-deploy/bootstrap.sh'
-# заполнить /opt/note-ai/.env (OPENAI_API_KEY, NOTEAI_REGISTRATION_CODE, ...)
-# HTTPS один раз: certbot --nginx -d <домен>
-```
+Вся работа с сервером идёт **только из GitHub Actions** — локальные скрипты
+подготовки не нужны. Плейбук `deploy/ansible/playbook.yml` с тегами
+`provision` и `release` и шаблонами в `deploy/ansible/templates/`:
 
-Скрипт создаёт пользователя `noteai`, каталоги, systemd-юнит
-`deploy/note-ai.service`, заготовку `.env` с `NOTEAI_REGISTRATION=code`
-и плейсхолдером кода приглашения, а также сайт nginx
-`/etc/nginx/sites-enabled/note-ai.conf` с доменом из `NOTEAI_DOMAIN`
-(по умолчанию `_` — любой домен/IP).
+- `note-ai.env.j2` — `/opt/note-ai/.env` (0600, `no_log`, значения из секретов
+  и переменных GitHub Actions);
+- `note-ai.service.j2` — systemd-юнит `note-ai`;
+- `nginx.conf.j2` — сайт nginx: статика `/opt/note-ai/web`, прокси `/api/` и
+  `/healthz` на `127.0.0.1:8080`, HTTPS-конфиг и ACME-локация;
+- `nginx-limits.conf.j2` — `map` и `limit_req` зоны для чувствительных ручек.
 
-Дальше — автоматический деплой через GitHub Actions
-(`.github/workflows/deploy.yml`): на каждый push в `main` workflow
+Первый подъём или пересоздание VPS — workflow **`provision`**
+(Actions → `provision` → Run workflow). Он собирает релиз
+(`build-release.yml` → `deploy/build-release.sh`) и запускает Ansible с
+тегами `provision,release`:
 
-1. запускает `go test ./...`;
-2. собирает веб (`npm run build:web`);
-3. собирает статический бинарь `linux/amd64` (`CGO_ENABLED=0`);
-4. упаковывает `note-ai` + `web/` в `note-ai-release.tgz`;
-5. по SSH загружает архив на VPS, распаковывает в `/opt/note-ai`,
-   перезапускает `systemctl restart note-ai` и ждёт `GET /healthz`.
+1. ставит `nginx`, `certbot`, `python3-certbot-nginx`, `curl`, `ca-certificates`;
+2. создаёт системного пользователя `noteai`, каталоги `/opt/note-ai/{data,web}`
+   и `/var/www/letsencrypt`;
+3. рендерит `/opt/note-ai/.env` из секретов `OPENAI_API_KEY`,
+   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*` (в git и логи не попадают);
+4. ставит systemd-юнит `note-ai`, сайт nginx и лимиты, удаляет дефолтный сайт;
+5. если сертификата Let's Encrypt ещё нет: рендерит HTTP-конфиг с ACME-локацией,
+   выпускает сертификат `certbot certonly --webroot`, затем рендерит HTTPS-конфиг
+   с редиректом HTTP → HTTPS; если сертификат уже есть — сразу HTTPS;
+6. копирует и распаковывает релиз в `/opt/note-ai`, перезапускает `note-ai` и
+   проверяет `/healthz` локально и по публичному HTTPS-адресу.
 
-Секреты репозитория (Settings → Secrets and variables → Actions):
+Плейбук идемпотентен: повторный запуск не перевыпускает сертификат и
+сохраняет данные в `/opt/note-ai/data/notes.db`. Домен в репозитории не
+хранится: он задаётся секретом `NOTEAI_DOMAIN` (в текущем деплое —
+`87-247-142-229.sslip.io`, sslip.io резолвится в IP VPS). При ручном запуске
+`provision` домен можно переопределить входным параметром `domain`.
 
-| Секрет | Значение |
-|---|---|
-| `VPS_HOST` | IP или домен VPS |
-| `VPS_USER` | пользователь с SSH-доступом и `sudo` без пароля (например `root`) |
-| `VPS_SSH_KEY` | приватный ed25519-ключ для входа на VPS |
+Автодеплой — workflow **`deploy`** (push в `main` или `workflow_dispatch`):
+вызывает переиспользуемый `build-release.yml` (Go-тесты, `npm ci`, сборка веба
+и статического бинаря `linux/amd64` в `note-ai-release.tgz`), затем запускает
+Ansible с тегом `release`: копирует архив, распаковывает в `/opt/note-ai`,
+выставляет владельца `noteai`, перезапускает `note-ai` и ждёт `/healthz`.
 
-Ключ облачной модели и токен API живут только в `/opt/note-ai/.env` на VPS.
+Секреты и переменные репозитория (Settings → Secrets and variables → Actions):
 
-nginx (`deploy/nginx.conf`) отдаёт статику веба и проксирует `/api/*` и
-`/healthz` на `127.0.0.1:8080` с `proxy_buffering off`, чтобы SSE не буферизовался
-(плюс бэкенд отдаёт `X-Accel-Buffering: no`). HTTPS — через `certbot --nginx`.
+| Тип | Имя | Значение |
+|---|---|---|
+| Secret | `VPS_HOST` | IP VPS (`87.247.142.229`) |
+| Secret | `VPS_USER` | пользователь с SSH-доступом (`root`) |
+| Secret | `VPS_SSH_KEY` | приватный ed25519-ключ для входа на VPS |
+| Secret | `OPENAI_API_KEY` | ключ облачной модели (пишется только в `.env` на VPS) |
+| Secret | `NOTEAI_REGISTRATION_CODE` | код приглашения для регистрации (`code`-режим) |
+| Secret | `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
+| Secret | `NOTEAI_DOMAIN` | домен для nginx, certbot и healthcheck (`87-247-142-229.sslip.io`) |
+| Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
+| Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
+| Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
 
-Безопасность на прокси (`deploy/nginx.conf`, `deploy/nginx-limits.conf`):
+Ключ облачной модели и остальные переменные живут только в
+`/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).
+Шаблон — `.env.example` с плейсхолдерами.
+
+nginx (`deploy/ansible/templates/nginx.conf.j2`) отдаёт статику веба и
+проксирует `/api/*` и `/healthz` на `127.0.0.1:8080` с `proxy_buffering off`,
+чтобы SSE не буферизовался (плюс бэкенд отдаёт `X-Accel-Buffering: no`).
+HTTPS — сертификат Let's Encrypt (webroot, автопродление `certbot.timer`).
+
+Безопасность на прокси (`nginx.conf.j2`, `nginx-limits.conf.j2`):
 
 - `server_tokens off`, `client_max_body_size 1m`;
 - заголовки `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
@@ -276,8 +317,9 @@ nginx (`deploy/nginx.conf`) отдаёт статику веба и прокси
 - `limit_req` по IP: `5r/m` на `/api/v1/auth/login|register`, `20r/m` на
   `/api/v1/plans/parse`, ответ при превышении — `429`.
 
-CI (`.github/workflows/ci.yml`) дополнительно проверяет типы воркспейсов и
-сборку Metro-бандла мобильного приложения.
+CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов, сборка веба
+(artifact `note-ai-web`) и Metro-бандл мобильного приложения
+(artifact `note-ai-mobile-bundle`). APK — отдельный workflow `mobile-release.yml`.
 
 ## Ограничения
 

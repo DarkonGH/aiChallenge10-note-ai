@@ -1,0 +1,62 @@
+name: provision
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Домен для nginx и Let's Encrypt (необязательно; по умолчанию секрет NOTEAI_DOMAIN)"
+        required: false
+        default: ""
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-release.yml
+
+  provision:
+    name: Provision and deploy VPS (Ansible)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+
+      - name: Install Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible
+
+      - name: Configure SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+      - name: Run Ansible provision
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NOTEAI_REGISTRATION_CODE: ${{ secrets.NOTEAI_REGISTRATION_CODE }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_EXTRA_HEADERS: ${{ vars.LLM_EXTRA_HEADERS }}
+          NOTEAI_DOMAIN: ${{ inputs.domain || secrets.NOTEAI_DOMAIN }}
+        run: |
+          ANSIBLE_CONFIG=deploy/ansible/ansible.cfg ansible-playbook \
+            -i "$VPS_HOST," \
+            -u "$VPS_USER" \
+            --private-key ~/.ssh/id_deploy \
+            deploy/ansible/playbook.yml \
+            --tags provision,release \
+            -e "domain=$NOTEAI_DOMAIN" \
+            -e "release_tgz=$PWD/note-ai-release.tgz"

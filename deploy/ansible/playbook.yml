@@ -1,0 +1,311 @@
+---
+# Note AI: провижининг VPS и деплой релиза.
+#
+# Запускается только из GitHub Actions (provision.yml / deploy.yml):
+#
+#   ansible-playbook -i "$VPS_HOST," -u root --private-key ~/.ssh/id_deploy \
+#     deploy/ansible/playbook.yml --tags provision,release \
+#     -e domain=<домен> -e release_tgz=$PWD/note-ai-release.tgz
+#
+# Тег provision: пакеты, пользователь, каталоги, .env, systemd-юнит, nginx + TLS.
+# Тег release:   копирование и распаковка note-ai-release.tgz, рестарт, healthcheck.
+#
+# Секреты (OPENAI_API_KEY, NOTEAI_REGISTRATION_CODE) и переменные LLM_* читаются
+# из окружения контроллера (env GitHub Actions) и на сервер попадают только в
+# /opt/note-ai/.env с правами 0600; в git и логи они не пишутся.
+
+- name: Note AI VPS
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    noteai_domain: "{{ domain | default('', true) }}"
+    release_tgz: "{{ playbook_dir }}/../../note-ai-release.tgz"
+
+    noteai_registration: "code"
+    noteai_registration_code: "{{ lookup('env', 'NOTEAI_REGISTRATION_CODE') }}"
+    noteai_default_tz: "Europe/Moscow"
+    noteai_context_notes: 5
+    noteai_context_chars: 6000
+    noteai_request_timeout: 120s
+
+    noteai_openai_key: "{{ lookup('env', 'OPENAI_API_KEY') }}"
+    noteai_llm_base_url: "{{ lookup('env', 'LLM_BASE_URL') | default('https://opencode.ai/inference/openai/v1', true) }}"
+    noteai_llm_model: "{{ lookup('env', 'LLM_MODEL') | default('opencode-go/deepseek-v4.1-flash', true) }}"
+    noteai_llm_extra_headers: "{{ lookup('env', 'LLM_EXTRA_HEADERS') | default('x-opencode-session: note-ai', true) }}"
+
+    noteai_site_available: /etc/nginx/sites-available/note-ai.conf
+    noteai_site_enabled: /etc/nginx/sites-enabled/note-ai.conf
+    noteai_limits_conf: /etc/nginx/conf.d/note-ai-limits.conf
+    noteai_cert_dir: "/etc/letsencrypt/live/{{ noteai_domain }}"
+    noteai_webroot: /var/www/letsencrypt
+
+  pre_tasks:
+    - name: Check domain
+      ansible.builtin.assert:
+        that:
+          - noteai_domain | length > 0
+        fail_msg: "Домен не задан: укажите секрет NOTEAI_DOMAIN или input domain в workflow provision"
+      tags: [always]
+
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: reloaded
+
+    - name: Restart note-ai
+      ansible.builtin.systemd:
+        name: note-ai
+        state: restarted
+
+  tasks:
+    # --- provision ---------------------------------------------------------
+    - name: Install packages
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - certbot
+          - python3-certbot-nginx
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [provision]
+
+    - name: Create noteai group
+      ansible.builtin.group:
+        name: noteai
+        system: true
+      tags: [provision]
+
+    - name: Create noteai user
+      ansible.builtin.user:
+        name: noteai
+        group: noteai
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+      tags: [provision]
+
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/note-ai, owner: noteai, group: noteai, mode: "0755" }
+        - { path: /opt/note-ai/data, owner: noteai, group: noteai, mode: "0755" }
+        - { path: /opt/note-ai/web, owner: noteai, group: noteai, mode: "0755" }
+        - { path: "{{ noteai_webroot }}", owner: root, group: root, mode: "0755" }
+      tags: [provision]
+
+    - name: Check application secrets are provided
+      ansible.builtin.assert:
+        that:
+          - noteai_openai_key | length > 0
+          - noteai_registration_code | length > 0
+        fail_msg: >-
+          Не заданы секреты OPENAI_API_KEY или NOTEAI_REGISTRATION_CODE
+          (Secrets репозитория GitHub Actions).
+      tags: [provision]
+
+    - name: Render environment file
+      ansible.builtin.template:
+        src: templates/note-ai.env.j2
+        dest: /opt/note-ai/.env
+        owner: noteai
+        group: noteai
+        mode: "0600"
+      no_log: true
+      tags: [provision]
+
+    - name: Render systemd unit
+      ansible.builtin.template:
+        src: templates/note-ai.service.j2
+        dest: /etc/systemd/system/note-ai.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart note-ai
+      tags: [provision]
+
+    - name: Enable note-ai service
+      ansible.builtin.systemd:
+        name: note-ai
+        enabled: true
+        daemon_reload: true
+      tags: [provision]
+
+    - name: Install nginx rate limits
+      ansible.builtin.template:
+        src: templates/nginx-limits.conf.j2
+        dest: "{{ noteai_limits_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload nginx
+      tags: [provision]
+
+    - name: Remove default nginx site
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload nginx
+      tags: [provision]
+
+    - name: Check Let's Encrypt certificate
+      ansible.builtin.stat:
+        path: "{{ noteai_cert_dir }}/fullchain.pem"
+      register: noteai_cert
+      tags: [provision]
+
+    - name: Render nginx site (HTTP or HTTPS depending on certificate)
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: "{{ noteai_site_available }}"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        ssl_enabled: "{{ noteai_cert.stat.exists }}"
+      notify: Reload nginx
+      tags: [provision]
+
+    - name: Enable nginx site
+      ansible.builtin.file:
+        src: "{{ noteai_site_available }}"
+        dest: "{{ noteai_site_enabled }}"
+        state: link
+      notify: Reload nginx
+      tags: [provision]
+
+    - name: Reload nginx before ACME challenge
+      ansible.builtin.meta: flush_handlers
+
+    - name: Issue Let's Encrypt certificate
+      ansible.builtin.command:
+        argv:
+          - certbot
+          - certonly
+          - --webroot
+          - -w
+          - "{{ noteai_webroot }}"
+          - -d
+          - "{{ noteai_domain }}"
+          - --non-interactive
+          - --agree-tos
+          - --register-unsafely-without-email
+        creates: "{{ noteai_cert_dir }}/fullchain.pem"
+      when: not noteai_cert.stat.exists
+      tags: [provision]
+
+    - name: Render nginx site (HTTPS)
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: "{{ noteai_site_available }}"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        ssl_enabled: true
+      notify: Reload nginx
+      tags: [provision]
+
+    - name: Ensure nginx is enabled and running
+      ansible.builtin.systemd:
+        name: nginx
+        enabled: true
+        state: started
+      tags: [provision]
+
+    # --- release -----------------------------------------------------------
+    - name: Check release archive exists
+      ansible.builtin.stat:
+        path: "{{ release_tgz }}"
+      register: noteai_release_stat
+      delegate_to: localhost
+      become: false
+      tags: [release]
+
+    - name: Fail if release archive is missing
+      ansible.builtin.assert:
+        that:
+          - noteai_release_stat.stat.exists
+        fail_msg: "Релизный архив {{ release_tgz }} не найден (соберите deploy/build-release.sh)."
+      tags: [release]
+
+    - name: Copy release archive to server
+      ansible.builtin.copy:
+        src: "{{ release_tgz }}"
+        dest: /tmp/note-ai-release.tgz
+        mode: "0644"
+      tags: [release]
+
+    - name: Remove old web build
+      ansible.builtin.file:
+        path: /opt/note-ai/web
+        state: absent
+      tags: [release]
+
+    - name: Unpack release
+      ansible.builtin.unarchive:
+        src: /tmp/note-ai-release.tgz
+        dest: /opt/note-ai
+        remote_src: true
+      tags: [release]
+
+    - name: Fix ownership and permissions
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: noteai
+        group: noteai
+        mode: "{{ item.mode }}"
+        recurse: "{{ item.recurse }}"
+      loop:
+        - { path: /opt/note-ai, mode: "0755", recurse: false }
+        - { path: /opt/note-ai/data, mode: "0755", recurse: false }
+        - { path: /opt/note-ai/note-ai, mode: "0755", recurse: false }
+        - { path: /opt/note-ai/web, mode: "0644", recurse: true }
+      tags: [release]
+
+    - name: Remove temporary release archive
+      ansible.builtin.file:
+        path: /tmp/note-ai-release.tgz
+        state: absent
+      tags: [release]
+
+    - name: Restart note-ai
+      ansible.builtin.systemd:
+        name: note-ai
+        state: restarted
+        daemon_reload: true
+      tags: [release]
+
+    - name: Wait for local healthcheck
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/healthz
+        status_code: 200
+        return_content: true
+      register: noteai_health
+      until: noteai_health.status == 200
+      retries: 30
+      delay: 1
+      tags: [release]
+
+    - name: Wait for public HTTPS healthcheck
+      ansible.builtin.uri:
+        url: "https://{{ noteai_domain }}/healthz"
+        status_code: 200
+        return_content: true
+      register: noteai_public_health
+      until: noteai_public_health.status == 200
+      retries: 10
+      delay: 2
+      delegate_to: localhost
+      become: false
+      tags: [release]
