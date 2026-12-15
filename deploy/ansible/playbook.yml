@@ -270,7 +270,8 @@
         - { path: /opt/note-ai, mode: "0755", recurse: false }
         - { path: /opt/note-ai/data, mode: "0755", recurse: false }
         - { path: /opt/note-ai/note-ai, mode: "0755", recurse: false }
-        - { path: /opt/note-ai/web, mode: "0644", recurse: true }
+        # u=rwX,go=rX: каталоги 0755, файлы 0644 (иначе nginx отдаёт 403)
+        - { path: /opt/note-ai/web, mode: "u=rwX,go=rX", recurse: true }
       tags: [release]
 
     - name: Remove temporary release archive
@@ -304,6 +305,18 @@
         return_content: true
       register: noteai_public_health
       until: noteai_public_health.status == 200
+      retries: 10
+      delay: 2
+      delegate_to: localhost
+      become: false
+      tags: [release]
+
+    - name: Wait for public web
+      ansible.builtin.uri:
+        url: "https://{{ noteai_domain }}/"
+        status_code: 200
+      register: noteai_public_web
+      until: noteai_public_web.status == 200
       retries: 10
       delay: 2
       delegate_to: localhost

@@ -1,5 +1,7 @@
 # Note AI — заметки с ассистентом
 
+📱 **Android APK:** [скачать последний релиз](https://github.com/DarkonGH/aiChallenge10-note-ai/releases/latest) · [прямая ссылка на APK v0.1.1](https://github.com/DarkonGH/aiChallenge10-note-ai/releases/download/mobile-v0.1.1/note-ai-v0.1.1.apk)
+
 Свой сервис с нуля для Дня 31: личные заметки и планы с ИИ-ассистентом, который
 отвечает на вопросы **по вашим заметкам и ближайшим планам** и присылает ответ
 потоком. Пользователей может быть несколько (например, `denis` и `lena`), у
