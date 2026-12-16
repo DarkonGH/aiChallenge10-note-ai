@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
 import { NotesPanel, type Draft } from "./components/NotesPanel";
-import { AskPanel } from "./components/AskPanel";
+import { AskPanel, type AgentStep, type PendingConfirm } from "./components/AskPanel";
 import { PlansPanel } from "./components/PlansPanel";
 import { AuthScreen } from "./components/AuthScreen";
 
@@ -45,6 +45,8 @@ export default function App() {
   const [streaming, setStreaming] = useState(false);
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [pending, setPending] = useState<PendingConfirm | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const client = useMemo(
@@ -121,6 +123,8 @@ export default function App() {
     setNotes([]);
     setAnswer("");
     setContext(null);
+    setSteps([]);
+    setPending(null);
     setTab("notes");
     setAuthNotice(notice ?? null);
   }
@@ -180,44 +184,102 @@ export default function App() {
     }
   }
 
+  function applyAgentEvent(event: AskEvent) {
+    switch (event.type) {
+      case "delta":
+        setAnswer((prev) => prev + event.text);
+        break;
+      case "context":
+        setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
+        break;
+      case "done":
+        setContext((prev) => ({
+          notes: event.notes,
+          plans: event.plans ?? 0,
+          model: prev?.model ?? "",
+        }));
+        break;
+      case "tool_call":
+        setSteps((prev) =>
+          prev.some((s) => s.id === event.id)
+            ? prev
+            : [...prev, { id: event.id, name: event.name, status: "running" }],
+        );
+        break;
+      case "tool_result":
+        setSteps((prev) => {
+          const next = prev.map((s) =>
+            s.id === event.id ? { ...s, status: event.ok ? ("done" as const) : ("error" as const) } : s,
+          );
+          if (next.some((s) => s.id === event.id)) return next;
+          return [...next, { id: event.id, name: event.name, status: event.ok ? "done" : "error" }];
+        });
+        setPending((current) => (current && current.callId === event.id ? null : current));
+        break;
+      case "confirm_required":
+        setPending({
+          actionId: event.actionId,
+          callId: event.callId,
+          tool: event.tool,
+          arguments: event.arguments,
+          summary: event.summary,
+          expiresAt: event.expiresAt,
+        });
+        setSteps((prev) =>
+          prev.some((s) => s.id === event.callId)
+            ? prev
+            : [...prev, { id: event.callId, name: event.tool, status: "running" }],
+        );
+        break;
+      case "error":
+        setAskError(event.message);
+        break;
+    }
+  }
+
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
     setAnswer("");
     setAskError(null);
     setContext(null);
+    setSteps([]);
+    setPending(null);
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.ask(text, {
         signal: controller.signal,
-        onEvent: (event: AskEvent) => {
-          switch (event.type) {
-            case "delta":
-              setAnswer((prev) => prev + event.text);
-              break;
-            case "context":
-              setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
-              break;
-            case "done":
-              setContext((prev) => ({
-                notes: event.notes,
-                plans: event.plans ?? 0,
-                model: prev?.model ?? "",
-              }));
-              break;
-            case "error":
-              setAskError(event.message);
-              break;
-          }
-        },
+        onEvent: applyAgentEvent,
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
     } finally {
       setStreaming(false);
       abortRef.current = null;
+    }
+  }
+
+  async function confirmAction(approve: boolean) {
+    if (!pending || streaming) return;
+    const action = pending;
+    setPending(null);
+    setAskError(null);
+    setStreaming(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await client.confirmAction(action.actionId, approve, {
+        signal: controller.signal,
+        onEvent: applyAgentEvent,
+      });
+    } catch (e) {
+      if (!isAbort(e)) setAskError(describe(e));
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      if (approve) void refresh(query.trim());
     }
   }
 
@@ -292,8 +354,11 @@ export default function App() {
             context={context}
             error={askError}
             notesCount={notes.length}
+            steps={steps}
+            pending={pending}
             onAsk={ask}
             onStop={stopStream}
+            onConfirm={(approve) => void confirmAction(approve)}
           />
         </main>
       ) : (

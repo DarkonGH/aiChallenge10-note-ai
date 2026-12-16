@@ -3,25 +3,60 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"noteai/internal/agent"
 	"noteai/internal/llm"
-	"noteai/internal/search"
 	"noteai/internal/store"
 )
 
-const systemPrompt = `Ты — ассистент по личным заметкам и планам пользователя.
-Отвечай по-русски, кратко и по делу.
-Опирайся только на заметки и планы, которые приведены ниже.
-Если в заметках и планах нет ответа — честно скажи, что записей по теме нет.
-Не выдумывай факты и не ссылайся на заметки и планы, которых нет.`
+const maxAgentSteps = 6
+const actionTTL = 10 * time.Minute
 
 type askRequest struct {
 	Question string  `json:"question"`
 	NoteIDs  []int64 `json:"note_ids"`
+}
+
+type confirmRequest struct {
+	ActionID string `json:"action_id"`
+	Approve  bool   `json:"approve"`
+}
+
+type agentCounts struct {
+	notes int
+	plans int
+}
+
+func (a *API) agentSystemPrompt(loc *time.Location, now time.Time) string {
+	return fmt.Sprintf(`Ты — ИИ-агент в приложении Note AI. Ты помогаешь пользователю работать с его личными заметками и планами: искать, фильтровать, считать, создавать, изменять и удалять записи.
+Текущее время: %s (часовой пояс %s).
+Используй инструменты для получения данных и любых изменений: не выдумывай заметки, планы, id и даты. Вызывай инструменты по одному.
+Для дат и времени планов передавай due_at в формате RFC3339 с часовым поясом %s, вычисляя дату относительно текущего времени. Если пользователь не указал время, выбери разумное (например 10:00).
+Перед изменением или удалением сначала найди нужную запись, чтобы знать её id.
+Инструменты чтения выполняются сразу. Изменяющие инструменты (создание, изменение, удаление) сервер выполнит только после подтверждения пользователем: тебе придёт результат инструмента с пометкой rejected, если пользователь отменил действие.
+После выполнения инструментов ответь пользователю по-русски кратко и по делу. Если инструмент вернул ошибку, исправь аргументы или объясни проблему.`, now.In(loc).Format("2006-01-02 15:04 MST"), loc.String(), loc.String())
+}
+
+func (a *API) agentCounts(ctx context.Context, userID int64) agentCounts {
+	var c agentCounts
+	if notes, err := a.store.All(ctx, userID); err == nil {
+		c.notes = len(notes)
+	}
+	now := time.Now()
+	weekAhead := now.AddDate(0, 0, 7)
+	if plans, err := a.store.ListPlans(ctx, userID, &now, &weekAhead); err == nil {
+		for _, p := range plans {
+			if !p.Done {
+				c.plans++
+			}
+		}
+	}
+	return c
 }
 
 func (a *API) ask(w http.ResponseWriter, r *http.Request) {
@@ -37,141 +72,237 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := userIDFrom(r.Context())
-	notes, err := a.store.All(r.Context(), userID)
-	if err != nil {
-		a.log.Error("load notes for ask", "err", err)
-		writeErr(w, http.StatusInternalServerError, "cannot load notes")
-		return
-	}
-	if len(req.NoteIDs) > 0 {
-		notes = filterNotes(notes, req.NoteIDs)
-	}
-
-	now := time.Now()
-	weekAhead := now.AddDate(0, 0, 7)
-	allPlans, err := a.store.ListPlans(r.Context(), userID, &now, &weekAhead)
-	if err != nil {
-		a.log.Error("load plans for ask", "err", err)
-	}
-	plans := make([]store.Plan, 0, len(allPlans))
-	for _, p := range allPlans {
-		if !p.Done {
-			plans = append(plans, p)
-		}
-	}
-
-	ranked := search.Rank(notes, req.Question, a.cfg.ContextNotes)
-	contextNotes := make([]store.Note, 0, len(ranked))
-	for _, res := range ranked {
-		contextNotes = append(contextNotes, res.Note)
-	}
-	prompt, used := buildPrompt(req.Question, contextNotes, plans, a.location(""), a.cfg.ContextChars)
-
-	flusher, ok := w.(http.Flusher)
+	counts := a.agentCounts(r.Context(), userID)
+	sse, ok := startSSE(w)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "streaming is not supported")
 		return
+	}
+	if err := sse.send("context", map[string]any{
+		"note_ids": []int64{},
+		"notes":    counts.notes,
+		"plans":    counts.plans,
+		"model":    a.cfg.LLMModel,
+	}); err != nil {
+		return
+	}
+
+	loc := a.location("")
+	now := time.Now()
+	messages := []llm.Message{
+		{Role: "system", Content: a.agentSystemPrompt(loc, now)},
+		{Role: "user", Content: req.Question},
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
+	defer cancel()
+	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
+}
+
+func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
+	var req confirmRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.ActionID = strings.TrimSpace(req.ActionID)
+	if req.ActionID == "" {
+		writeErr(w, http.StatusBadRequest, "action_id is required")
+		return
+	}
+	userID := userIDFrom(r.Context())
+	action, err := a.store.TakePendingAction(r.Context(), userID, req.ActionID, time.Now().UTC())
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "action not found")
+		return
+	}
+	if errors.Is(err, store.ErrActionExpired) {
+		writeErr(w, http.StatusConflict, "action expired or already used")
+		return
+	}
+	if err != nil {
+		a.log.Error("take pending action", "err", err)
+		writeErr(w, http.StatusInternalServerError, "cannot take action")
+		return
+	}
+	var messages []llm.Message
+	if err := json.Unmarshal([]byte(action.Messages), &messages); err != nil {
+		a.log.Error("decode action messages", "err", err)
+		writeErr(w, http.StatusInternalServerError, "cannot restore conversation")
+		return
+	}
+
+	sse, ok := startSSE(w)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+
+	loc := a.location("")
+	now := time.Now()
+	var (
+		payload any
+		toolOK  = true
+	)
+	if req.Approve {
+		out, execErr := agent.Execute(r.Context(), a.store, userID, loc, now, action.Tool, action.Arguments)
+		if execErr != nil {
+			toolOK = false
+			payload = map[string]string{"error": execErr.Error()}
+		} else {
+			payload = out
+		}
+	} else {
+		toolOK = false
+		payload = map[string]any{"rejected": true, "message": "Пользователь отменил действие"}
+	}
+	content, err := json.Marshal(payload)
+	if err != nil {
+		_ = sse.send("error", map[string]string{"message": "cannot encode tool result"})
+		return
+	}
+	if err := sse.send("tool_result", map[string]any{
+		"id":     action.CallID,
+		"name":   action.Tool,
+		"ok":     toolOK,
+		"result": json.RawMessage(content),
+	}); err != nil {
+		return
+	}
+	messages = append(messages, llm.Message{Role: "tool", ToolCallID: action.CallID, Content: string(content)})
+
+	counts := a.agentCounts(r.Context(), userID)
+	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
+	defer cancel()
+	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
+}
+
+func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messages []llm.Message, counts agentCounts, start time.Time) {
+	loc := a.location("")
+	var chars int
+	for step := 0; step < maxAgentSteps; step++ {
+		now := time.Now()
+		result, err := a.llm.StreamChat(ctx, messages, agent.Specs(), func(text string) error {
+			chars += len([]rune(text))
+			return sse.send("delta", map[string]string{"text": text})
+		})
+		if err != nil {
+			_ = sse.send("error", map[string]string{"message": err.Error()})
+			return
+		}
+		if len(result.ToolCalls) == 0 {
+			_ = sse.send("done", map[string]any{
+				"elapsed_ms": time.Since(start).Milliseconds(),
+				"chars":      chars,
+				"notes":      counts.notes,
+				"plans":      counts.plans,
+			})
+			return
+		}
+
+		call := result.ToolCalls[0]
+		name := call.Function.Name
+		args := strings.TrimSpace(call.Function.Arguments)
+		if args == "" {
+			args = "{}"
+		}
+		messages = append(messages, llm.Message{
+			Role:      "assistant",
+			Content:   result.Content,
+			ToolCalls: []llm.ToolCall{call},
+		})
+		_ = sse.send("tool_call", map[string]any{
+			"id":        call.ID,
+			"name":      name,
+			"arguments": json.RawMessage(validJSONOrNull(args)),
+		})
+
+		if !json.Valid([]byte(args)) {
+			if err := a.sendToolError(sse, &messages, call.ID, name, "arguments must be valid JSON"); err != nil {
+				return
+			}
+			continue
+		}
+		if agent.IsMutating(name) {
+			summary := agent.Summarize(name, args)
+			encoded, err := json.Marshal(messages)
+			if err != nil {
+				_ = sse.send("error", map[string]string{"message": "cannot save conversation"})
+				return
+			}
+			action, err := a.store.CreatePendingAction(ctx, userID, name, args, summary, call.ID, string(encoded), actionTTL)
+			if err != nil {
+				a.log.Error("create pending action", "err", err)
+				_ = sse.send("error", map[string]string{"message": "cannot save pending action"})
+				return
+			}
+			_ = sse.send("confirm_required", map[string]any{
+				"action_id":  action.ID,
+				"call_id":    call.ID,
+				"tool":       name,
+				"arguments":  json.RawMessage(args),
+				"summary":    summary,
+				"expires_at": action.ExpiresAt,
+			})
+			return
+		}
+
+		out, execErr := agent.Execute(ctx, a.store, userID, loc, now, name, args)
+		var content []byte
+		toolOK := execErr == nil
+		if execErr != nil {
+			content, _ = json.Marshal(map[string]string{"error": execErr.Error()})
+		} else {
+			content, err = json.Marshal(out)
+			if err != nil {
+				content, _ = json.Marshal(map[string]string{"error": "cannot encode tool result"})
+				toolOK = false
+			}
+		}
+		if err := sse.send("tool_result", map[string]any{
+			"id":     call.ID,
+			"name":   name,
+			"ok":     toolOK,
+			"result": json.RawMessage(content),
+		}); err != nil {
+			return
+		}
+		messages = append(messages, llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(content)})
+	}
+	_ = sse.send("error", map[string]string{"message": "agent stopped after too many steps"})
+}
+
+func (a *API) sendToolError(sse *sseWriter, messages *[]llm.Message, callID, name, message string) error {
+	content, _ := json.Marshal(map[string]string{"error": message})
+	if err := sse.send("tool_result", map[string]any{
+		"id":     callID,
+		"name":   name,
+		"ok":     false,
+		"result": json.RawMessage(content),
+	}); err != nil {
+		return err
+	}
+	*messages = append(*messages, llm.Message{Role: "tool", ToolCallID: callID, Content: string(content)})
+	return nil
+}
+
+func validJSONOrNull(raw string) string {
+	if json.Valid([]byte(raw)) {
+		return raw
+	}
+	return "null"
+}
+
+func startSSE(w http.ResponseWriter) (*sseWriter, bool) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return nil, false
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-
-	sse := &sseWriter{w: w, f: flusher}
-	ids := make([]int64, len(used))
-	for i, n := range used {
-		ids[i] = n.ID
-	}
-	if err := sse.send("context", map[string]any{
-		"note_ids": ids,
-		"notes":    len(used),
-		"plans":    len(plans),
-		"model":    a.cfg.LLMModel,
-	}); err != nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
-	defer cancel()
-
-	start := time.Now()
-	var chars int
-	err = a.llm.Stream(ctx, []llm.Message{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: prompt},
-	}, func(text string) error {
-		chars += len([]rune(text))
-		return sse.send("delta", map[string]string{"text": text})
-	})
-	if err != nil {
-		_ = sse.send("error", map[string]string{"message": err.Error()})
-		return
-	}
-	_ = sse.send("done", map[string]any{
-		"elapsed_ms": time.Since(start).Milliseconds(),
-		"chars":      chars,
-		"notes":      len(used),
-		"plans":      len(plans),
-	})
-}
-
-// buildPrompt renders the selected notes, upcoming plans and the question,
-// capping the total size so a long notebook still fits into the model window.
-func buildPrompt(question string, notes []store.Note, plans []store.Plan, loc *time.Location, maxChars int) (string, []store.Note) {
-	var b strings.Builder
-	b.WriteString("Заметки пользователя:\n\n")
-	used := make([]store.Note, 0, len(notes))
-	for _, n := range notes {
-		var block strings.Builder
-		block.WriteString(fmt.Sprintf("[#%d] %s", n.ID, n.UpdatedAt.Format("2006-01-02")))
-		if n.Title != "" {
-			block.WriteString(" · " + n.Title)
-		}
-		block.WriteString("\n")
-		if n.Tags != "" {
-			block.WriteString("Теги: " + n.Tags + "\n")
-		}
-		block.WriteString(n.Body + "\n\n")
-
-		if maxChars > 0 && b.Len()+block.Len() > maxChars {
-			break
-		}
-		b.WriteString(block.String())
-		used = append(used, n)
-	}
-	if len(used) == 0 {
-		b.WriteString("(заметок по теме нет)\n\n")
-	}
-	b.WriteString("Ближайшие планы (7 дней):\n")
-	if len(plans) == 0 {
-		b.WriteString("(планов нет)\n\n")
-	} else {
-		for _, p := range plans {
-			due := p.DueAt
-			if loc != nil {
-				due = due.In(loc)
-			}
-			b.WriteString(fmt.Sprintf("- %s — %s\n", due.Format("2006-01-02 15:04"), p.Title))
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString("Вопрос пользователя: " + question)
-	return b.String(), used
-}
-
-func filterNotes(notes []store.Note, ids []int64) []store.Note {
-	wanted := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-	out := make([]store.Note, 0, len(ids))
-	for _, n := range notes {
-		if wanted[n.ID] {
-			out = append(out, n)
-		}
-	}
-	return out
+	return &sseWriter{w: w, f: flusher}, true
 }
 
 type sseWriter struct {

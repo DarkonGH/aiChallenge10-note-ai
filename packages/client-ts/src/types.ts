@@ -61,9 +61,20 @@ export interface ParsedPlan {
   source: "llm" | "heuristic" | string;
 }
 
-/** Events emitted by POST /api/v1/ask (server-sent events). */
+/** Events emitted by POST /api/v1/ask and /api/v1/ask/confirm (SSE). */
 export type AskEvent =
   | { type: "context"; noteIds: number[]; notes: number; plans: number; model: string }
+  | { type: "tool_call"; id: string; name: string; arguments: Record<string, unknown> }
+  | { type: "tool_result"; id: string; name: string; ok: boolean; result: unknown }
+  | {
+      type: "confirm_required";
+      actionId: string;
+      callId: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+      summary: string;
+      expiresAt: string;
+    }
   | { type: "delta"; text: string }
   | { type: "done"; elapsedMs: number; chars: number; notes: number; plans: number }
   | { type: "error"; message: string };

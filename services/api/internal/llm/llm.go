@@ -12,14 +12,51 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
 
-// Message is one chat message.
+// Message is one chat message. Assistant messages may carry tool calls and
+// tool messages reference the call they answer.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+// Tool describes a function the model may call.
+type Tool struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction is the function definition inside a tool.
+type ToolFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+// ToolCall is a function call produced by the model.
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+// ToolCallFunction holds the name and raw JSON arguments of a call.
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// ChatResult is the final state of one model turn.
+type ChatResult struct {
+	Content      string
+	ToolCalls    []ToolCall
+	FinishReason string
 }
 
 // Client is an OpenAI-compatible streaming client.
@@ -46,14 +83,26 @@ func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
 type chatRequest struct {
 	Model       string    `json:"model"`
 	Messages    []Message `json:"messages"`
+	Tools       []Tool    `json:"tools,omitempty"`
 	Stream      bool      `json:"stream"`
 	Temperature float64   `json:"temperature"`
+}
+
+type streamToolCall struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Function struct {
+		Name      string `json:"name,omitempty"`
+		Arguments string `json:"arguments,omitempty"`
+	} `json:"function"`
 }
 
 type streamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string           `json:"content"`
+			ToolCalls []streamToolCall `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -67,19 +116,28 @@ type streamChunk struct {
 // It returns nil after the stream ends normally, or an error if the provider
 // failed or the caller stopped the stream.
 func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(string) error) error {
+	_, err := c.StreamChat(ctx, messages, nil, onDelta)
+	return err
+}
+
+// StreamChat streams one model turn with optional tools and returns the
+// accumulated text and tool calls. Text fragments are delivered through
+// onDelta while tool call arguments are collected until the turn finishes.
+func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (*ChatResult, error) {
 	body, err := json.Marshal(chatRequest{
 		Model:       c.Model,
 		Messages:    messages,
+		Tools:       tools,
 		Stream:      true,
 		Temperature: 0.3,
 	})
 	if err != nil {
-		return fmt.Errorf("marshal request: %w", err)
+		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
@@ -96,13 +154,46 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("llm request: %w", err)
+		return nil, fmt.Errorf("llm request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("llm http %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+		return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+	}
+
+	type accum struct {
+		id, typ, name string
+		args          strings.Builder
+	}
+	var (
+		result ChatResult
+		calls  = map[int]*accum{}
+	)
+	finalize := func() *ChatResult {
+		indexes := make([]int, 0, len(calls))
+		for idx := range calls {
+			indexes = append(indexes, idx)
+		}
+		sort.Ints(indexes)
+		result.ToolCalls = make([]ToolCall, 0, len(indexes))
+		for _, idx := range indexes {
+			acc := calls[idx]
+			typ := acc.typ
+			if typ == "" {
+				typ = "function"
+			}
+			result.ToolCalls = append(result.ToolCalls, ToolCall{
+				ID:   acc.id,
+				Type: typ,
+				Function: ToolCallFunction{
+					Name:      acc.name,
+					Arguments: acc.args.String(),
+				},
+			})
+		}
+		return &result
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -114,7 +205,7 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 		}
 		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if payload == "[DONE]" {
-			return nil
+			return finalize(), nil
 		}
 
 		var chunk streamChunk
@@ -123,22 +214,44 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 			continue
 		}
 		if chunk.Error != nil {
-			return fmt.Errorf("llm error: %s", chunk.Error.Message)
+			return nil, fmt.Errorf("llm error: %s", chunk.Error.Message)
 		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
-		if text := chunk.Choices[0].Delta.Content; text != "" {
+		choice := chunk.Choices[0]
+		if choice.FinishReason != nil {
+			result.FinishReason = *choice.FinishReason
+		}
+		if text := choice.Delta.Content; text != "" {
+			result.Content += text
 			if err := onDelta(text); err != nil {
-				return err
+				return nil, err
 			}
+		}
+		for _, tc := range choice.Delta.ToolCalls {
+			acc := calls[tc.Index]
+			if acc == nil {
+				acc = &accum{}
+				calls[tc.Index] = acc
+			}
+			if tc.ID != "" {
+				acc.id = tc.ID
+			}
+			if tc.Type != "" {
+				acc.typ = tc.Type
+			}
+			if tc.Function.Name != "" {
+				acc.name = tc.Function.Name
+			}
+			acc.args.WriteString(tc.Function.Arguments)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		return fmt.Errorf("read stream: %w", err)
+		return nil, fmt.Errorf("read stream: %w", err)
 	}
-	return nil
+	return finalize(), nil
 }

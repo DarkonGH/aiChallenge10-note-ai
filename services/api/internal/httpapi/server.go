@@ -65,6 +65,7 @@ func (a *API) Router() http.Handler {
 			r.Delete("/plans/{id}", a.deletePlan)
 
 			r.Post("/ask", a.ask)
+			r.Post("/ask/confirm", a.confirmAsk)
 		})
 	})
 	return r

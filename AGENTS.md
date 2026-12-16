@@ -8,17 +8,19 @@
 ```text
 services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-клиент
   cmd/server/            точка входа
+  internal/agent/        инструменты ИИ-агента (заметки/планы) и их валидация
   internal/auth/         argon2id-пароли, токены, валидация логина
   internal/config/       чтение переменных окружения
-  internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask
-  internal/llm/          OpenAI-совместимый стриминговый клиент
+  internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask-агент
+  internal/llm/          OpenAI-совместимый стриминговый клиент (текст + tool_calls)
   internal/planner/      эвристический разбор дат и извлечение JSON от LLM
   internal/search/       ранжирование заметок
-  internal/store/        SQLite: пользователи, заметки, планы, миграции
+  internal/store/        SQLite: пользователи, заметки, планы, pending_actions, миграции
 packages/contracts/      openapi.yaml — источник правды для API и типов
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
-apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS)
+apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS,
+                         safe-area, expo-calendar, expo-speech-recognition)
 deploy/                  build-release.sh (релизный архив web + Go linux/amd64)
   ansible/               playbook.yml (теги provision и release), ansible.cfg
     templates/           note-ai.env.j2, note-ai.service.j2,
@@ -70,8 +72,16 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
 - Любая логика заметок и планов должна быть **привязана к `user_id`**;
   чужие записи возвращают 404.
 - Ключ LLM (`OPENAI_API_KEY`) живёт только на сервере; в клиенты не попадает.
-- HTTP-ошибки — JSON `{"error": "..."}`; стрим `/api/v1/ask` — события
-  `context` → `delta`* → `done` | `error`.
+- HTTP-ошибки — JSON `{"error": "..."}`.
+- ИИ-агент (`/api/v1/ask`) работает через инструменты `internal/agent`:
+  чтение выполняется сразу, изменяющие инструменты (`IsMutating`) — только
+  после подтверждения через `POST /api/v1/ask/confirm` (запись в
+  `pending_actions`: TTL 10 минут, одноразовая, привязана к `user_id`).
+  События SSE: `context`, `tool_call`, `tool_result`, `confirm_required`,
+  `delta`*, `done` | `error`. Не выполнять мутирующие инструменты до
+  подтверждения и не отдавать чужие действия (404).
+- Секреты и ключи моделей — только на сервере; `pending_actions.messages`
+  не должны попадать в клиент целиком.
 
 ## Особенности окружения
 
