@@ -340,4 +340,5 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
 ## Результаты Дня 31
 
 - Отчёт: [`results/day31/report.md`](results/day31/report.md)
-- Видео и APK: папка `task6-31` на Google Drive
+- Видео: [папка `task7-31` на Google Drive](https://drive.google.com/drive/folders/1gKgUzLZA5PzyqqeLTA8Jl_W2NMnE_s6H?usp=sharing)
+- APK: [GitHub Release `mobile-v0.1.1`](https://github.com/DarkonGH/aiChallenge10-note-ai/releases/tag/mobile-v0.1.1)

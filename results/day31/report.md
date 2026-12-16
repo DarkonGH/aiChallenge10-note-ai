@@ -7,7 +7,7 @@
 - Репозиторий: <https://github.com/DarkonGH/aiChallenge10-note-ai>
 - Прод: <https://87-247-142-229.sslip.io>
 - APK v0.1.1: [GitHub Release `mobile-v0.1.1`](https://github.com/DarkonGH/aiChallenge10-note-ai/releases/tag/mobile-v0.1.1)
-- Видео: `day31-note-ai.mp4` — в папке `task6-31` на Google Drive (файл не хранится в git; локально `results/day31/day31-note-ai.mp4`: 110,5 с, 1352×970, 8 fps, h264, 1,0 МБ)
+- Видео: [папка `task7-31` на Google Drive](https://drive.google.com/drive/folders/1gKgUzLZA5PzyqqeLTA8Jl_W2NMnE_s6H?usp=sharing) — `day31-note-ai.mp4` (файл не хранится в git; локально `results/day31/day31-note-ai.mp4`: 110,5 с, 1352×970, 8 fps, h264, 1,0 МБ)
 
 ---
 
@@ -147,11 +147,11 @@ npm run build:web                                   # vite build OK
 
 Go-тесты (`auth`, `httpapi`, `llm`, `planner`, `search`, `store`) покрывают: регистрацию и режимы регистрации, логин и ротацию токена, изоляцию заметок и планов между пользователями, CRUD, разбор фраз через LLM и эвристический fallback, `/ask` с планами в контексте, SSE-поток и ошибки апстрима.
 
-В репозитории 87 отслеживаемых файлов (после добавления новых скриншотов), около 19 000 строк; видео `day31-note-ai.mp4` в git не входит (исключено `.gitignore`, загружается в Google Drive).
+В репозитории 87 отслеживаемых файлов (после добавления новых скриншотов), около 19 000 строк; видео `day31-note-ai.mp4` в git не входит (исключено `.gitignore`, загружается в Google Drive — папка [`task7-31`](https://drive.google.com/drive/folders/1gKgUzLZA5PzyqqeLTA8Jl_W2NMnE_s6H?usp=sharing)).
 
 ## 8. Видео
 
-`day31-note-ai.mp4` (110,5 с, 1352×970, 8 fps, h264, 1,0 МБ) лежит в папке `task6-31` на Google Drive рядом с APK; локальная копия — в `results/day31/`, в репозиторий не коммитится (`.gitignore`: `results/day31/*.mp4`). Содержание: архитектура монорепы, общий клиент, реальные скриншоты прод-веба (заметки, планы, ИИ-ответ), скриншоты с телефона Redmi Note 8 Pro (заметки и ИИ-ответ в APK v0.1.1) и веб-десктопа с тем же вопросом «какие планы на неделю» и тем же ответом, лог потокового `/ask`, GitHub Actions `ci` / `deploy` / `mobile-release`, перезапуск сервера, APK в GitHub Releases, ограничения.
+`day31-note-ai.mp4` (110,5 с, 1352×970, 8 fps, h264, 1,0 МБ) лежит в [папке `task7-31` на Google Drive](https://drive.google.com/drive/folders/1gKgUzLZA5PzyqqeLTA8Jl_W2NMnE_s6H?usp=sharing); APK — в GitHub Releases. Локальная копия — в `results/day31/`, в репозиторий не коммитится (`.gitignore`: `results/day31/*.mp4`). Содержание: архитектура монорепы, общий клиент, реальные скриншоты прод-веба (заметки, планы, ИИ-ответ), скриншоты с телефона Redmi Note 8 Pro (заметки и ИИ-ответ в APK v0.1.1) и веб-десктопа с тем же вопросом «какие планы на неделю» и тем же ответом, лог потокового `/ask`, GitHub Actions `ci` / `deploy` / `mobile-release`, перезапуск сервера, APK в GitHub Releases, ограничения.
 
 ## 9. Ограничения
 
@@ -182,4 +182,4 @@ results/day31/
 └── desktop-ask.png
 ```
 
-`day31-note-ai.mp4` лежит в `results/day31/` локально, но не в git — видео загружается в Google Drive (`task6-31`).
+`day31-note-ai.mp4` лежит в `results/day31/` локально, но не в git — видео загружено в Google Drive: [папка `task7-31`](https://drive.google.com/drive/folders/1gKgUzLZA5PzyqqeLTA8Jl_W2NMnE_s6H?usp=sharing).
