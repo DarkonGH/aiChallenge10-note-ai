@@ -10,12 +10,12 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
 import { styles, colors } from "./src/styles";
 import { describe, formatDate, isAbort } from "./src/format";
@@ -28,6 +28,15 @@ const TOKEN_KEY = "noteai.token";
 
 type Tab = "notes" | "plans" | "ask";
 type Draft = { title: string; body: string; tags: string };
+type AgentStep = { id: string; name: string; status: "running" | "done" | "error" };
+type PendingConfirm = {
+  actionId: string;
+  callId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  expiresAt: string;
+};
 const EMPTY_DRAFT: Draft = { title: "", body: "", tags: "" };
 
 async function loadStoredToken(): Promise<string> {
@@ -49,6 +58,15 @@ async function storeToken(value: string): Promise<void> {
 }
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppInner />
+    </SafeAreaProvider>
+  );
+}
+
+function AppInner() {
+  const insets = useSafeAreaInsets();
   const [token, setToken] = useState("");
   const [tokenLoaded, setTokenLoaded] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -78,6 +96,8 @@ export default function App() {
   const [streaming, setStreaming] = useState(false);
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [pending, setPending] = useState<PendingConfirm | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -164,6 +184,8 @@ export default function App() {
     setNotes([]);
     setAnswer("");
     setContext(null);
+    setSteps([]);
+    setPending(null);
     setTab("notes");
     setNotice(message ?? null);
   }
@@ -218,38 +240,74 @@ export default function App() {
     }
   }
 
+  function applyAgentEvent(event: AskEvent) {
+    switch (event.type) {
+      case "delta":
+        setAnswer((prev) => prev + event.text);
+        break;
+      case "context":
+        setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
+        break;
+      case "done":
+        setContext((prev) => ({
+          notes: event.notes,
+          plans: event.plans ?? 0,
+          model: prev?.model ?? "",
+        }));
+        break;
+      case "tool_call":
+        setSteps((prev) =>
+          prev.some((s) => s.id === event.id)
+            ? prev
+            : [...prev, { id: event.id, name: event.name, status: "running" }],
+        );
+        break;
+      case "tool_result":
+        setSteps((prev) => {
+          const next = prev.map((s) =>
+            s.id === event.id ? { ...s, status: event.ok ? ("done" as const) : ("error" as const) } : s,
+          );
+          if (next.some((s) => s.id === event.id)) return next;
+          return [...next, { id: event.id, name: event.name, status: event.ok ? "done" : "error" }];
+        });
+        setPending((current) => (current && current.callId === event.id ? null : current));
+        break;
+      case "confirm_required":
+        setPending({
+          actionId: event.actionId,
+          callId: event.callId,
+          tool: event.tool,
+          arguments: event.arguments,
+          summary: event.summary,
+          expiresAt: event.expiresAt,
+        });
+        setSteps((prev) =>
+          prev.some((s) => s.id === event.callId)
+            ? prev
+            : [...prev, { id: event.callId, name: event.tool, status: "running" }],
+        );
+        break;
+      case "error":
+        setAskError(event.message);
+        break;
+    }
+  }
+
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
     setAnswer("");
     setAskError(null);
     setContext(null);
+    setSteps([]);
+    setPending(null);
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.ask(text, {
         signal: controller.signal,
-        onEvent: (event: AskEvent) => {
-          switch (event.type) {
-            case "delta":
-              setAnswer((prev) => prev + event.text);
-              break;
-            case "context":
-              setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
-              break;
-            case "done":
-              setContext((prev) => ({
-                notes: event.notes,
-                plans: event.plans ?? 0,
-                model: prev?.model ?? "",
-              }));
-              break;
-            case "error":
-              setAskError(event.message);
-              break;
-          }
-        },
+        onEvent: applyAgentEvent,
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
@@ -259,32 +317,54 @@ export default function App() {
     }
   }
 
+  async function confirmAction(approve: boolean) {
+    if (!pending || streaming) return;
+    const action = pending;
+    setPending(null);
+    setAskError(null);
+    setStreaming(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await client.confirmAction(action.actionId, approve, {
+        signal: controller.signal,
+        onEvent: applyAgentEvent,
+      });
+    } catch (e) {
+      if (!isAbort(e)) setAskError(describe(e));
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      if (approve) void load(query.trim());
+    }
+  }
+
   function stopStream() {
     abortRef.current?.abort();
   }
 
   if (!tokenLoaded || (checking && !user)) {
     return (
-      <SafeAreaView style={styles.safe}>
+      <View style={styles.safe}>
         <StatusBar style="light" />
         <Text style={styles.loading}>Загрузка…</Text>
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (!user) {
     return (
-      <SafeAreaView style={styles.safe}>
+      <View style={styles.safe}>
         <StatusBar style="light" />
         <AuthView client={anonClient} onAuth={onAuth} notice={notice} />
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <View style={styles.safe}>
       <StatusBar style="light" />
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <View style={styles.headerTop}>
           <View>
             <Text style={styles.title}>📝 Note AI</Text>
@@ -330,7 +410,7 @@ export default function App() {
           <FlatList
             data={notes}
             keyExtractor={(item) => String(item.id)}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: 110 + insets.bottom }]}
             refreshControl={
               <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />
             }
@@ -349,7 +429,7 @@ export default function App() {
             )}
           />
 
-          <Pressable style={styles.fab} onPress={openNew}>
+          <Pressable style={[styles.fab, { bottom: 24 + insets.bottom }]} onPress={openNew}>
             <Text style={styles.fabText}>＋</Text>
           </Pressable>
         </View>
@@ -378,17 +458,64 @@ export default function App() {
             contentContainerStyle={styles.chatContent}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           >
+            {steps.length > 0 && (
+              <View style={styles.agentSteps}>
+                {steps.map((step) => (
+                  <View
+                    key={step.id}
+                    style={[
+                      styles.agentStep,
+                      step.status === "done" && styles.agentStepDone,
+                      step.status === "error" && styles.agentStepError,
+                    ]}
+                  >
+                    <Text style={styles.agentStepText}>
+                      {step.status === "running" ? "…" : step.status === "done" ? "✓" : "!"} {toolLabel(step.name)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
             {answer ? (
               <Text style={styles.answer}>{answer}</Text>
             ) : (
               <Text style={styles.hint}>
-                {streaming ? "Думаю…" : "Спроси про свои заметки или планы — ответ придёт потоком."}
+                {streaming
+                  ? "Думаю…"
+                  : "Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное."}
               </Text>
             )}
             {askError && <Text style={styles.error}>{askError}</Text>}
+            {pending && (
+              <View style={styles.confirmCard}>
+                <Text style={styles.confirmBadge}>Нужно подтверждение</Text>
+                <Text style={styles.confirmSummary}>{pending.summary}</Text>
+                <Text style={styles.confirmArgs}>{JSON.stringify(pending.arguments, null, 2)}</Text>
+                <View style={styles.confirmActions}>
+                  <Pressable
+                    style={[styles.primary, streaming && styles.disabled]}
+                    onPress={() => void confirmAction(true)}
+                    disabled={streaming}
+                  >
+                    {streaming ? (
+                      <ActivityIndicator color="#08101c" />
+                    ) : (
+                      <Text style={styles.primaryText}>Подтвердить</Text>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    style={[styles.ghost, styles.danger]}
+                    onPress={() => void confirmAction(false)}
+                    disabled={streaming}
+                  >
+                    <Text style={[styles.ghostText, styles.dangerText]}>Отменить</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
           </ScrollView>
 
-          <View style={styles.askRow}>
+          <View style={[styles.askRow, { paddingBottom: Math.max(insets.bottom, 10) }]}>
             <TextInput
               style={[styles.input, styles.askInput]}
               placeholder="что у меня на этой неделе?"
@@ -416,7 +543,7 @@ export default function App() {
 
       <Modal visible={editorOpen} animationType="slide" transparent onRequestClose={() => setEditorOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modal}>
+          <View style={[styles.modal, { paddingBottom: insets.bottom + 16 }]}>
             <Text style={styles.modalTitle}>{editing ? "Заметка" : "Новая заметка"}</Text>
             <TextInput
               style={styles.input}
@@ -460,8 +587,35 @@ export default function App() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
+}
+
+function toolLabel(name: string): string {
+  switch (name) {
+    case "search_notes":
+      return "Поиск заметок";
+    case "get_note":
+      return "Чтение заметки";
+    case "list_plans":
+      return "Список планов";
+    case "count":
+      return "Подсчёт";
+    case "create_note":
+      return "Создать заметку";
+    case "update_note":
+      return "Изменить заметку";
+    case "delete_note":
+      return "Удалить заметку";
+    case "create_plan":
+      return "Создать план";
+    case "update_plan":
+      return "Изменить план";
+    case "delete_plan":
+      return "Удалить план";
+    default:
+      return name;
+  }
 }
 
 function TabButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {

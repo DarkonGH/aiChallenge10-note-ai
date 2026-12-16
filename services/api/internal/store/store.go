@@ -62,6 +62,19 @@ CREATE TABLE IF NOT EXISTS plans (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_plans_user_due ON plans(user_id, due_at);
+CREATE TABLE IF NOT EXISTS pending_actions (
+	id         TEXT PRIMARY KEY,
+	user_id    INTEGER NOT NULL,
+	tool       TEXT NOT NULL,
+	arguments  TEXT NOT NULL,
+	summary    TEXT NOT NULL,
+	call_id    TEXT NOT NULL,
+	messages   TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	used       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_pending_actions_user ON pending_actions(user_id);
 `
 
 // Open opens (and initialises) the database at path.

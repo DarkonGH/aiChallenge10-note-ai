@@ -20,7 +20,7 @@ export const styles = StyleSheet.create({
 
   header: {
     paddingHorizontal: 16,
-    paddingTop: 48,
+    paddingTop: 12,
     paddingBottom: 10,
     gap: 10,
   },
@@ -243,4 +243,59 @@ export const styles = StyleSheet.create({
   smallBtnText: { color: colors.text, fontSize: 12 },
   smallDanger: { borderColor: "rgba(255,107,107,0.4)" },
   smallDangerText: { color: colors.danger, fontSize: 12 },
+
+  // Agent steps and confirmation
+  agentSteps: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 },
+  agentStep: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(90,169,255,0.35)",
+    backgroundColor: colors.panel2,
+  },
+  agentStepDone: { borderColor: "rgba(62,207,142,0.35)" },
+  agentStepError: { borderColor: "rgba(255,107,107,0.4)" },
+  agentStepText: { color: colors.text, fontSize: 12 },
+  confirmCard: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(255,196,87,0.45)",
+    backgroundColor: "rgba(255,196,87,0.07)",
+    gap: 8,
+  },
+  confirmBadge: { color: "#ffd58a", fontSize: 13, fontWeight: "700" },
+  confirmSummary: { color: colors.text, fontSize: 14 },
+  confirmArgs: {
+    color: colors.muted,
+    fontSize: 12,
+    backgroundColor: "rgba(0,0,0,0.25)",
+    borderRadius: 8,
+    padding: 8,
+  },
+  confirmActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end" },
+
+  // Plans phrase input and voice
+  phraseInput: { minHeight: 110, textAlignVertical: "top", paddingTop: 12, width: "100%" },
+  planButtonsRow: { flexDirection: "row", gap: 8 },
+  micBtn: {
+    flex: 1,
+    flexDirection: "row",
+    gap: 6,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+  },
+  micBtnActive: {
+    borderColor: colors.danger,
+    backgroundColor: "rgba(255,107,107,0.12)",
+  },
+  micBtnText: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  micBtnTextActive: { color: colors.danger },
 });

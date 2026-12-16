@@ -128,8 +128,20 @@ export class NoteAiClient {
 
   /** Streams an answer to `question` over server-sent events. */
   async ask(question: string, options: AskOptions): Promise<void> {
-    const payload = JSON.stringify({ question, note_ids: options.noteIds });
-    const response = await this.doFetch(this.url("/api/v1/ask"), {
+    return this.stream("/api/v1/ask", { question, note_ids: options.noteIds }, options);
+  }
+
+  /**
+   * Confirms or rejects a mutating agent action. The response is a
+   * continuation stream: it reports the tool result and the model answer.
+   */
+  async confirmAction(actionId: string, approve: boolean, options: AskOptions): Promise<void> {
+    return this.stream("/api/v1/ask/confirm", { action_id: actionId, approve }, options);
+  }
+
+  private async stream(path: string, body: Record<string, unknown>, options: AskOptions): Promise<void> {
+    const payload = JSON.stringify(body);
+    const response = await this.doFetch(this.url(path), {
       method: "POST",
       headers: this.headers({ Accept: "text/event-stream" }),
       body: payload,
@@ -162,7 +174,7 @@ export class NoteAiClient {
     }
 
     // Fallback for runtimes without streaming fetch (older React Native).
-    await xhrStream(this.url("/api/v1/ask"), payload, this.headers({ Accept: "text/event-stream" }), (chunk) => {
+    await xhrStream(this.url(path), payload, this.headers({ Accept: "text/event-stream" }), (chunk) => {
       for (const ev of parser.push(chunk)) dispatch(ev.event, ev.data);
     }, options.signal);
     for (const ev of parser.flush()) dispatch(ev.event, ev.data);
@@ -193,6 +205,31 @@ function parseEvent(event: string, data: string): AskEvent | null {
           notes: Number(payload.notes ?? 0),
           plans: Number(payload.plans ?? 0),
           model: String(payload.model ?? ""),
+        };
+      case "tool_call":
+        return {
+          type: "tool_call",
+          id: String(payload.id ?? ""),
+          name: String(payload.name ?? ""),
+          arguments: (payload.arguments as Record<string, unknown>) ?? {},
+        };
+      case "tool_result":
+        return {
+          type: "tool_result",
+          id: String(payload.id ?? ""),
+          name: String(payload.name ?? ""),
+          ok: Boolean(payload.ok),
+          result: payload.result,
+        };
+      case "confirm_required":
+        return {
+          type: "confirm_required",
+          actionId: String(payload.action_id ?? ""),
+          callId: String(payload.call_id ?? ""),
+          tool: String(payload.tool ?? ""),
+          arguments: (payload.arguments as Record<string, unknown>) ?? {},
+          summary: String(payload.summary ?? ""),
+          expiresAt: String(payload.expires_at ?? ""),
         };
       case "delta":
         return { type: "delta", text: String(payload.text ?? "") };

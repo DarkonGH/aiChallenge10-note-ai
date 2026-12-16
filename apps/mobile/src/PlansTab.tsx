@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Calendar from "expo-calendar";
+import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "expo-speech-recognition";
 import type { NoteAiClient, Plan } from "@noteai/client-ts";
 import { colors, styles } from "./styles";
 import { dayKey, dayLabel, describe, formatTime, parseLocalInput, toLocalInput } from "./format";
@@ -16,6 +18,10 @@ interface DraftPlan {
 }
 
 export function PlansTab({ client }: Props) {
+  const insets = useSafeAreaInsets();
+  const [listening, setListening] = useState(false);
+  const [interim, setInterim] = useState("");
+  const basePhraseRef = useRef("");
   const [plans, setPlans] = useState<Plan[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +47,74 @@ export function PlansTab({ client }: Props) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useSpeechRecognitionEvent("result", (event) => {
+    const text = (event.results?.[0]?.transcript ?? "").trim();
+    if (event.isFinal) {
+      if (text) {
+        const next = joinPhrase(basePhraseRef.current, text);
+        basePhraseRef.current = next;
+        setPhrase(next);
+      }
+      setInterim("");
+      setListening(false);
+    } else if (text) {
+      setInterim(text);
+    }
+  });
+
+  useSpeechRecognitionEvent("error", (event) => {
+    setListening(false);
+    setInterim("");
+    setError(speechErrorMessage(event.error));
+  });
+
+  useSpeechRecognitionEvent("end", () => {
+    setListening(false);
+    setInterim("");
+  });
+
+  useEffect(() => {
+    return () => {
+      try {
+        ExpoSpeechRecognitionModule.abort();
+      } catch {
+        /* module unavailable */
+      }
+    };
+  }, []);
+
+  async function toggleMic() {
+    if (listening) {
+      ExpoSpeechRecognitionModule.stop();
+      setListening(false);
+      setInterim("");
+      return;
+    }
+    setError(null);
+    try {
+      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!permission.granted) {
+        setError("Нужно разрешение на микрофон и распознавание речи");
+        return;
+      }
+      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+        setError("Распознавание речи недоступно на этом устройстве — используй микрофон клавиатуры");
+        return;
+      }
+      basePhraseRef.current = phrase;
+      setInterim("");
+      ExpoSpeechRecognitionModule.start({
+        lang: "ru-RU",
+        interimResults: true,
+        continuous: false,
+        addsPunctuation: true,
+      });
+      setListening(true);
+    } catch (e) {
+      setError(describe(e));
+    }
+  }
 
   async function parsePhrase() {
     const text = phrase.trim();
@@ -79,6 +153,7 @@ export function PlansTab({ client }: Props) {
       setPlans((prev) => [...prev, created].sort((a, b) => a.due_at.localeCompare(b.due_at)));
       setDraft(null);
       setPhrase("");
+      basePhraseRef.current = "";
     } catch (e) {
       setError(describe(e));
     } finally {
@@ -159,28 +234,42 @@ export function PlansTab({ client }: Props) {
   return (
     <ScrollView
       style={styles.flex}
-      contentContainerStyle={styles.plansContent}
+      contentContainerStyle={[styles.plansContent, { paddingBottom: 120 + insets.bottom }]}
       keyboardShouldPersistTaps="handled"
     >
-      <Text style={styles.fieldLabel}>Новый план — напиши обычной фразой</Text>
-      <View style={styles.searchRow}>
-        <TextInput
-          style={[styles.input, styles.searchInput]}
-          placeholder="к стоматологу в среду в 14:00"
-          placeholderTextColor={colors.faint}
-          value={phrase}
-          onChangeText={setPhrase}
-          onSubmitEditing={() => void parsePhrase()}
-          returnKeyType="done"
-        />
+      <Text style={styles.fieldLabel}>Новый план — напиши или надиктуй фразой</Text>
+      <TextInput
+        style={[styles.input, styles.phraseInput]}
+        placeholder="к стоматологу в среду в 14:00"
+        placeholderTextColor={colors.faint}
+        value={listening && interim ? joinPhrase(phrase, interim) : phrase}
+        onChangeText={(text) => {
+          if (listening) return;
+          setPhrase(text);
+          basePhraseRef.current = text;
+        }}
+        editable={!listening}
+        multiline
+        textAlignVertical="top"
+      />
+      <View style={styles.planButtonsRow}>
         <Pressable
-          style={[styles.primary, (parsing || !phrase.trim()) && styles.disabled]}
+          style={[styles.micBtn, listening && styles.micBtnActive]}
+          onPress={() => void toggleMic()}
+        >
+          <Text style={[styles.micBtnText, listening && styles.micBtnTextActive]}>
+            {listening ? "■ Остановить" : "🎙 Микрофон"}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.primary, (parsing || !phrase.trim() || listening) && styles.disabled]}
           onPress={() => void parsePhrase()}
-          disabled={parsing || !phrase.trim()}
+          disabled={parsing || !phrase.trim() || listening}
         >
           {parsing ? <ActivityIndicator color="#08101c" /> : <Text style={styles.primaryText}>Разобрать</Text>}
         </Pressable>
       </View>
+      {listening && <Text style={styles.hint}>Слушаю… Говори фразу — текст появится в поле выше.</Text>}
 
       {draft && (
         <View style={styles.planDraft}>
@@ -279,4 +368,30 @@ export function PlansTab({ client }: Props) {
       ))}
     </ScrollView>
   );
+}
+
+function joinPhrase(base: string, text: string): string {
+  const b = base.trim();
+  const t = text.trim();
+  if (!b) return t;
+  if (!t) return b;
+  return `${b} ${t}`;
+}
+
+function speechErrorMessage(code: string): string {
+  switch (code) {
+    case "not-allowed":
+      return "Нужно разрешение на микрофон и распознавание речи";
+    case "service-not-allowed":
+    case "language-not-supported":
+      return "Распознавание речи недоступно на этом устройстве — используй микрофон клавиатуры";
+    case "no-speech":
+      return "Речь не распознана — попробуй ещё раз";
+    case "network":
+      return "Нет сети для распознавания речи — проверь подключение";
+    case "aborted":
+      return "";
+    default:
+      return `Не удалось распознать речь (${code}) — попробуй ещё раз или используй микрофон клавиатуры`;
+  }
 }

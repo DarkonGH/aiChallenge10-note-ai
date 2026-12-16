@@ -2,7 +2,7 @@
   "expo": {
     "name": "Note AI",
     "slug": "noteai",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.darkongh.noteai",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#0b0e14",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -40,6 +40,17 @@
         {
           "calendarPermission": "Note AI добавляет планы в календарь, чтобы ты не пропустил важное.",
           "remindersPermission": "Note AI использует напоминания для планов."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Note AI использует микрофон, чтобы надиктовать план.",
+          "speechRecognitionPermission": "Note AI распознаёт речь, чтобы превратить её в текст плана.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as"
+          ]
         }
       ]
     ],

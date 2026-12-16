@@ -583,3 +583,89 @@ button.tab.active {
     flex-wrap: wrap;
   }
 }
+
+/* Agent steps and confirmation */
+.agent-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.agent-step-icon {
+  font-weight: 700;
+}
+
+.agent-step-running {
+  color: #b9d6ff;
+  border-color: rgba(90, 169, 255, 0.35);
+}
+
+.agent-step-done {
+  color: #9fe6c3;
+  border-color: rgba(62, 207, 142, 0.35);
+}
+
+.agent-step-error {
+  color: #ffb3b3;
+  border-color: rgba(255, 107, 107, 0.4);
+}
+
+.confirm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 196, 87, 0.45);
+  background: rgba(255, 196, 87, 0.07);
+}
+
+.confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.confirm-badge {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffd58a;
+}
+
+.confirm-summary {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.confirm-args {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--muted);
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}

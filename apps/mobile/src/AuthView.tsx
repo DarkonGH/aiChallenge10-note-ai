@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { NoteAiClient } from "@noteai/client-ts";
 import { colors, styles } from "./styles";
 import { describe, describeError } from "./format";
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function AuthView({ client, onAuth, notice }: Props) {
+  const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [handle, setHandle] = useState("");
   const [password, setPassword] = useState("");
@@ -41,7 +43,11 @@ export function AuthView({ client, onAuth, notice }: Props) {
   }
 
   return (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.authWrap} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      style={styles.flex}
+      contentContainerStyle={[styles.authWrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <View style={styles.authCard}>
         <View style={styles.authBrand}>
           <Text style={styles.authTitle}>📝 Note AI</Text>

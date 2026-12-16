@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,29 @@ func writeSSEText(w http.ResponseWriter, parts ...string) {
 		_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
 		flusher.Flush()
 	}
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	flusher.Flush()
+}
+
+func writeSSEToolCall(w http.ResponseWriter, id, name, args string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher := w.(http.Flusher)
+	payload, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{
+			"delta": map[string]any{
+				"tool_calls": []any{map[string]any{
+					"index": 0,
+					"id":    id,
+					"type":  "function",
+					"function": map[string]any{
+						"name":      name,
+						"arguments": args,
+					},
+				}},
+			},
+		}},
+	})
+	_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
 	_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	flusher.Flush()
 }
@@ -391,8 +415,8 @@ func TestAskIncludesUpcomingPlans(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !strings.Contains(prompt, "Стоматолог") || !strings.Contains(prompt, "Ближайшие планы") {
-		t.Fatalf("prompt must include upcoming plans: %s", prompt)
+	if !strings.Contains(prompt, `"tools"`) || !strings.Contains(prompt, "create_note") || !strings.Contains(prompt, "Текущее время") {
+		t.Fatalf("request must include the agent tools and current time: %s", prompt)
 	}
 }
 
@@ -517,6 +541,322 @@ func TestParsePlanFallback(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(out.Title), "маме") {
 		t.Fatalf("unexpected title %q", out.Title)
+	}
+}
+
+func TestAgentReadOnlyToolRunsAutomatically(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		calls      int
+		secondBody string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n > 1 {
+			secondBody = string(data)
+		}
+		mu.Unlock()
+		if n == 1 {
+			writeSSEToolCall(w, "call_1", "count", `{"entity":"notes"}`)
+			return
+		}
+		writeSSEText(w, "У ", "тебя ", "1 заметка.")
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	if resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/notes", token, `{"title":"Аккумулятор"}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create note: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"сколько у меня заметок?"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	events := readSSE(t, bytes.NewReader(body))
+	var sawCall, sawResult, sawDone bool
+	for _, ev := range events {
+		switch ev.Event {
+		case "tool_call":
+			sawCall = true
+			if ev.Data["name"] != "count" {
+				t.Fatalf("unexpected tool call: %+v", ev.Data)
+			}
+		case "tool_result":
+			sawResult = true
+			if ev.Data["ok"] != true {
+				t.Fatalf("tool failed: %+v", ev.Data)
+			}
+			result, _ := ev.Data["result"].(map[string]any)
+			if result["count"].(float64) != 1 {
+				t.Fatalf("unexpected tool result: %+v", ev.Data)
+			}
+		case "confirm_required":
+			t.Fatalf("read-only tool must not ask for confirmation: %+v", ev.Data)
+		case "done":
+			sawDone = true
+		}
+	}
+	if !sawCall || !sawResult || !sawDone {
+		t.Fatalf("missing events: %+v", events)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("want 2 model turns, got %d", calls)
+	}
+	if !strings.Contains(secondBody, `"role":"tool"`) || !strings.Contains(secondBody, `\"count\":1`) {
+		t.Fatalf("second model request must contain the tool result: %s", secondBody)
+	}
+}
+
+func TestAgentMutationRequiresConfirmation(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		calls      int
+		secondBody string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n > 1 {
+			secondBody = string(data)
+		}
+		mu.Unlock()
+		if n == 1 {
+			writeSSEToolCall(w, "call_1", "create_note", `{"title":"Купить хлеб","body":"Из пекарни","tags":"быт"}`)
+			return
+		}
+		writeSSEText(w, "Создал ", "заметку.")
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	denis := registerUser(t, srv, "denis", "s3cret-pass")
+	lena := registerUser(t, srv, "lena", "s3cret-pass")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, `{"question":"создай заметку купить хлеб"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	events := readSSE(t, bytes.NewReader(body))
+	var actionID string
+	for _, ev := range events {
+		switch ev.Event {
+		case "confirm_required":
+			actionID, _ = ev.Data["action_id"].(string)
+			if actionID == "" || ev.Data["tool"] != "create_note" {
+				t.Fatalf("bad confirm event: %+v", ev.Data)
+			}
+			if summary, _ := ev.Data["summary"].(string); !strings.Contains(summary, "Купить хлеб") {
+				t.Fatalf("summary must describe the action: %q", summary)
+			}
+		case "tool_result", "done":
+			t.Fatalf("mutation must not run before confirmation: %+v", ev)
+		}
+	}
+	if actionID == "" {
+		t.Fatalf("no confirm_required event: %+v", events)
+	}
+	// Nothing was written yet.
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/notes", denis, "")
+	if !bytes.Contains(body, []byte(`"notes":[]`)) {
+		t.Fatalf("note created before confirmation: %s", body)
+	}
+
+	// Another user cannot confirm Denis's action.
+	confirm := fmt.Sprintf(`{"action_id":%q,"approve":true}`, actionID)
+	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", lena, confirm); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign confirm: want 404, got %d", resp.StatusCode)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/notes", denis, "")
+	if !bytes.Contains(body, []byte(`"notes":[]`)) {
+		t.Fatalf("foreign confirm must not execute the action: %s", body)
+	}
+
+	// The owner confirms and the agent continues to the final answer.
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", denis, confirm)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirm: %d %s", resp.StatusCode, body)
+	}
+	events = readSSE(t, bytes.NewReader(body))
+	var sawResult, sawDone bool
+	for _, ev := range events {
+		switch ev.Event {
+		case "tool_result":
+			sawResult = true
+			if ev.Data["ok"] != true || ev.Data["name"] != "create_note" {
+				t.Fatalf("unexpected tool result: %+v", ev.Data)
+			}
+			result, _ := ev.Data["result"].(map[string]any)
+			if result["title"] != "Купить хлеб" {
+				t.Fatalf("unexpected created note: %+v", ev.Data)
+			}
+		case "done":
+			sawDone = true
+		}
+	}
+	if !sawResult || !sawDone {
+		t.Fatalf("missing events after confirm: %+v", events)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/notes", denis, "")
+	if !bytes.Contains(body, []byte(`"title":"Купить хлеб"`)) {
+		t.Fatalf("note was not created: %s", body)
+	}
+	mu.Lock()
+	if calls != 2 || !strings.Contains(secondBody, `"role":"tool"`) || !strings.Contains(secondBody, "Купить хлеб") {
+		t.Fatalf("agent must continue with the tool result, calls=%d body=%s", calls, secondBody)
+	}
+	mu.Unlock()
+
+	// The same action cannot be replayed.
+	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", denis, confirm); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("replay confirm: want 409, got %d", resp.StatusCode)
+	}
+}
+
+func TestAgentMutationRejected(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		calls      int
+		secondBody string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n > 1 {
+			secondBody = string(data)
+		}
+		mu.Unlock()
+		if n == 1 {
+			writeSSEToolCall(w, "call_del", "delete_note", `{"id":1}`)
+			return
+		}
+		writeSSEText(w, "Хорошо, ", "ничего не удаляю.")
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	if resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/notes", token, `{"title":"Не удалять"}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create note: %d %s", resp.StatusCode, body)
+	}
+
+	_, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"удали заметку 1"}`)
+	events := readSSE(t, bytes.NewReader(body))
+	var actionID string
+	for _, ev := range events {
+		if ev.Event == "confirm_required" {
+			actionID, _ = ev.Data["action_id"].(string)
+		}
+	}
+	if actionID == "" {
+		t.Fatalf("no confirm_required event: %+v", events)
+	}
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", token,
+		fmt.Sprintf(`{"action_id":%q,"approve":false}`, actionID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reject confirm: %d %s", resp.StatusCode, body)
+	}
+	events = readSSE(t, bytes.NewReader(body))
+	var sawRejected, sawDone bool
+	for _, ev := range events {
+		switch ev.Event {
+		case "tool_result":
+			if ev.Data["ok"] != false {
+				t.Fatalf("rejected action must not report ok: %+v", ev.Data)
+			}
+			result, _ := ev.Data["result"].(map[string]any)
+			if result["rejected"] != true {
+				t.Fatalf("unexpected reject result: %+v", ev.Data)
+			}
+			sawRejected = true
+		case "done":
+			sawDone = true
+		}
+	}
+	if !sawRejected || !sawDone {
+		t.Fatalf("missing events after reject: %+v", events)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/notes", token, "")
+	if !bytes.Contains(body, []byte(`"title":"Не удалять"`)) {
+		t.Fatalf("note must stay after reject: %s", body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 2 || !strings.Contains(secondBody, "rejected") {
+		t.Fatalf("model must receive the rejection: calls=%d body=%s", calls, secondBody)
+	}
+}
+
+func TestAgentInvalidArgumentsReturnedToModel(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		calls      int
+		secondBody string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n > 1 {
+			secondBody = string(data)
+		}
+		mu.Unlock()
+		if n == 1 {
+			writeSSEToolCall(w, "call_bad", "count", `{not-json`)
+			return
+		}
+		writeSSEText(w, "Не смог ", "посчитать.")
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"посчитай"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	events := readSSE(t, bytes.NewReader(body))
+	var sawError bool
+	for _, ev := range events {
+		switch ev.Event {
+		case "tool_result":
+			if ev.Data["ok"] != false {
+				t.Fatalf("invalid args must fail: %+v", ev.Data)
+			}
+			sawError = true
+		case "confirm_required", "error":
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	}
+	if !sawError {
+		t.Fatalf("missing failed tool_result: %+v", events)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(secondBody, "arguments must be valid JSON") {
+		t.Fatalf("model must see the validation error: %s", secondBody)
+	}
+}
+
+func TestPendingActionExpiryAndUnknown(t *testing.T) {
+	srv, st := newAPI(t, "", nil, nil)
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+
+	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", token, `{"action_id":"nope","approve":true}`); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown action: want 404, got %d", resp.StatusCode)
+	}
+	action, err := st.CreatePendingAction(context.Background(), 1, "create_note", `{"title":"x"}`, "Создать заметку",
+		"call_x", `[]`, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("create pending action: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", token,
+		fmt.Sprintf(`{"action_id":%q,"approve":true}`, action.ID)); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expired action: want 409, got %d", resp.StatusCode)
 	}
 }
 

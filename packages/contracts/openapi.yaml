@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: note-ai API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Personal notes, plans and an AI assistant. The same OpenAPI document is the
     source of truth for the Go server and the shared TypeScript client
@@ -272,7 +272,16 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
   /api/v1/ask:
     post:
-      summary: Ask the AI about notes and upcoming plans (server-sent events)
+      summary: Ask the AI agent (server-sent events)
+      description: |
+        The model receives tools over the user's notes and plans
+        (`search_notes`, `get_note`, `list_plans`, `count`, `create_note`,
+        `update_note`, `delete_note`, `create_plan`, `update_plan`,
+        `delete_plan`) and chooses which one to call and with what arguments.
+        Read-only tools execute automatically on the server and their result
+        is returned to the model. Mutating tools are not executed: the stream
+        emits `confirm_required` and ends; the client confirms or rejects via
+        `POST /api/v1/ask/confirm`.
       requestBody:
         required: true
         content:
@@ -285,12 +294,19 @@ paths:
                 note_ids:
                   type: array
                   items: { type: integer, format: int64 }
-                  description: Optional explicit note selection
+                  description: Deprecated; the agent selects notes with tools
       responses:
         "200":
           description: |
-            Event stream. Events are `context`, `delta` (repeated), `done`,
-            or `error`. The context also includes plans due in the next 7 days.
+            Event stream. Events:
+            - `context` — total notes/plans and model name;
+            - `tool_call` — the model called a tool (`id`, `name`, `arguments`);
+            - `tool_result` — the tool finished (`id`, `name`, `ok`, `result`);
+            - `confirm_required` — a mutating call is waiting for the user
+              (`action_id`, `call_id`, `tool`, `arguments`, `summary`, `expires_at`);
+            - `delta` — answer text fragment (repeated);
+            - `done` — final metrics (`elapsed_ms`, `chars`, `notes`, `plans`);
+            - `error` — failure message.
           content:
             text/event-stream:
               schema:
@@ -299,15 +315,70 @@ paths:
                 stream:
                   value: |
                     event: context
-                    data: {"note_ids":[1],"notes":1,"plans":1,"model":"qwen2.5:7b"}
+                    data: {"note_ids":[],"notes":3,"plans":1,"model":"qwen2.5:7b"}
+
+                    event: tool_call
+                    data: {"id":"call_1","name":"count","arguments":{"entity":"notes"}}
+
+                    event: tool_result
+                    data: {"id":"call_1","name":"count","ok":true,"result":{"count":3}}
 
                     event: delta
-                    data: {"text":"В заметках "}
+                    data: {"text":"У тебя 3 заметки."}
 
                     event: done
-                    data: {"elapsed_ms":1200,"chars":42,"notes":1,"plans":1}
+                    data: {"elapsed_ms":1200,"chars":42,"notes":3,"plans":1}
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/ask/confirm:
+    post:
+      summary: Confirm or reject a pending mutating agent action (SSE)
+      description: |
+        Consumes the one-time action, executes it when `approve` is true (or
+        records the rejection), emits `tool_result` and continues the agent
+        stream (`delta`*, possibly another `tool_call` / `confirm_required`,
+        then `done` or `error`). Actions expire after 10 minutes and are
+        bound to the user who created them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action_id, approve]
+              properties:
+                action_id: { type: string }
+                approve: { type: boolean }
+      responses:
+        "200":
+          description: Continuation event stream (same events as `/api/v1/ask`)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              examples:
+                approved:
+                  value: |
+                    event: tool_result
+                    data: {"id":"call_1","name":"create_note","ok":true,"result":{"id":5,"title":"Хлеб"}}
+
+                    event: delta
+                    data: {"text":"Создал заметку."}
+
+                    event: done
+                    data: {"elapsed_ms":800,"chars":16,"notes":4,"plans":1}
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Action not found or belongs to another user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Action expired or already used
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 components:
   securitySchemes:
     bearerAuth:
