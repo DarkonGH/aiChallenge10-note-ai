@@ -14,3 +14,9 @@ map $uri $noteai_parse_key {
 
 limit_req_zone $noteai_auth_key zone=noteai_auth:10m rate=5r/m;
 limit_req_zone $noteai_parse_key zone=noteai_parse:10m rate=20r/m;
+
+# WebSocket-соединения Grafana Live через /grafana/.
+map $http_upgrade $noteai_connection_upgrade {
+    default upgrade;
+    '' "";
+}

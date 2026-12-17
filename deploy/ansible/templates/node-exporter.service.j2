@@ -1,0 +1,23 @@
+[Unit]
+Description=Prometheus node_exporter
+Documentation=https://github.com/prometheus/node_exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=node_exporter
+Group=node_exporter
+ExecStart=/opt/node_exporter-{{ node_exporter_version }}/node_exporter \
+  --web.listen-address=127.0.0.1:9100 \
+  --collector.systemd
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

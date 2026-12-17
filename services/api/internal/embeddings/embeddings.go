@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"noteai/internal/metrics"
 )
 
 // Client is an OpenAI-compatible embeddings client.
@@ -20,8 +22,9 @@ type Client struct {
 	APIKey  string
 	Model   string
 	// Extra holds gateway-specific headers (never sent to clients).
-	Extra map[string]string
-	HTTP  *http.Client
+	Extra   map[string]string
+	HTTP    *http.Client
+	Metrics *metrics.Metrics
 }
 
 // New builds an embeddings client for the given endpoint.
@@ -50,10 +53,18 @@ type embedResponse struct {
 }
 
 // Embed returns one vector per input string, preserving input order.
-func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+func (c *Client) Embed(ctx context.Context, inputs []string) (vecs [][]float32, err error) {
 	if len(inputs) == 0 {
 		return nil, nil
 	}
+	start := time.Now()
+	defer func() {
+		c.Metrics.ObserveEmbedding(c.Model, err, time.Since(start))
+	}()
+	return c.embed(ctx, inputs)
+}
+
+func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	body, err := json.Marshal(embedRequest{Model: c.Model, Input: inputs})
 	if err != nil {
 		return nil, fmt.Errorf("marshal embeddings: %w", err)

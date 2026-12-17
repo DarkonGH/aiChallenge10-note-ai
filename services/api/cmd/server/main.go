@@ -17,6 +17,7 @@ import (
 	"noteai/internal/embeddings"
 	"noteai/internal/httpapi"
 	"noteai/internal/llm"
+	"noteai/internal/metrics"
 	"noteai/internal/rag"
 	"noteai/internal/store"
 )
@@ -39,12 +40,16 @@ func main() {
 	}
 	defer st.Close()
 
+	metricsSvc := metrics.New()
 	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.RequestTimeout)
 	client.Extra = cfg.LLMExtraHeaders
+	client.Metrics = metricsSvc
 	embed := embeddings.New(cfg.EmbeddingBaseURL, cfg.EmbeddingAPIKey, cfg.EmbeddingModel, 20*time.Second)
 	embed.Extra = cfg.EmbeddingExtraHeaders
+	embed.Metrics = metricsSvc
 	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
-	api := httpapi.New(cfg, st, client, ragSvc, logger)
+	ragSvc.Metrics = metricsSvc
+	api := httpapi.New(cfg, st, client, ragSvc, logger, metricsSvc)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,

@@ -1,0 +1,24 @@
+[Unit]
+Description=Grafana monitoring dashboard
+Documentation=https://grafana.com/docs/grafana/latest/
+Wants=network-online.target
+After=network-online.target victoriametrics.service
+
+[Service]
+Type=simple
+User=grafana
+Group=grafana
+WorkingDirectory=/var/lib/grafana
+EnvironmentFile=/etc/grafana/grafana.env
+ExecStart=/opt/grafana-{{ grafana_version }}/bin/grafana server --homepath /opt/grafana-{{ grafana_version }} --config /etc/grafana/grafana.ini
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/grafana /var/log/grafana
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

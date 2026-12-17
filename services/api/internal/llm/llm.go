@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"noteai/internal/metrics"
 )
 
 // Message is one chat message. Assistant messages may carry tool calls and
@@ -66,8 +68,9 @@ type Client struct {
 	Model   string
 	// Extra headers are gateway specific (for example a routing header that
 	// opencode.ai needs next to the bearer token). They never reach the client.
-	Extra map[string]string
-	HTTP  *http.Client
+	Extra   map[string]string
+	HTTP    *http.Client
+	Metrics *metrics.Metrics
 }
 
 // New builds a client for the given endpoint.
@@ -123,7 +126,15 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 // StreamChat streams one model turn with optional tools and returns the
 // accumulated text and tool calls. Text fragments are delivered through
 // onDelta while tool call arguments are collected until the turn finishes.
-func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (*ChatResult, error) {
+func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (result *ChatResult, err error) {
+	start := time.Now()
+	defer func() {
+		c.Metrics.ObserveLLM(c.Model, err, time.Since(start))
+	}()
+	return c.streamChat(ctx, messages, tools, onDelta)
+}
+
+func (c *Client) streamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (*ChatResult, error) {
 	body, err := json.Marshal(chatRequest{
 		Model:       c.Model,
 		Messages:    messages,
