@@ -19,6 +19,7 @@
 | Общий клиент API | `packages/client-ts` | TypeScript-клиент + парсер SSE |
 | Общий контракт | `packages/contracts` | OpenAPI 3.1 (`openapi.yaml`) |
 | Инфраструктура | `deploy`, `.github/workflows` | Ansible, nginx, systemd, GitHub Actions → VPS |
+| Мониторинг | VictoriaMetrics, node_exporter, Grafana | systemd на VPS, дашборд `/grafana/` |
 
 ```text
                  общий контракт: packages/contracts/openapi.yaml
@@ -296,7 +297,13 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 - `note-ai.service.j2` — systemd-юнит `note-ai`;
 - `nginx.conf.j2` — сайт nginx: статика `/opt/note-ai/web`, прокси `/api/` и
   `/healthz` на `127.0.0.1:8080`, HTTPS-конфиг и ACME-локация;
-- `nginx-limits.conf.j2` — `map` и `limit_req` зоны для чувствительных ручек.
+- `nginx-limits.conf.j2` — `map` и `limit_req` зоны для чувствительных ручек,
+  а также `map` для WebSocket-апгрейда Grafana Live;
+- `victoriametrics.service.j2`, `victoriametrics.scrape.yml.j2`,
+  `node-exporter.service.j2`, `grafana.service.j2`, `grafana.ini.j2`,
+  `grafana.env.j2` — мониторинг (см. раздел «Мониторинг»);
+- `deploy/ansible/files/note-ai-dashboard.json` и YAML-провижининг datasource
+  и дашбордов Grafana.
 
 Первый подъём или пересоздание VPS — workflow **`provision`**
 (Actions → `provision` → Run workflow). Он собирает релиз
@@ -313,7 +320,12 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 5. если сертификата Let's Encrypt ещё нет: рендерит HTTP-конфиг с ACME-локацией,
    выпускает сертификат `certbot certonly --webroot`, затем рендерит HTTPS-конфиг
    с редиректом HTTP → HTTPS; если сертификат уже есть — сразу HTTPS;
-6. копирует и распаковывает релиз в `/opt/note-ai`, перезапускает `note-ai` и
+6. ставит и настраивает мониторинг на том же VPS: VictoriaMetrics
+   single-node (`127.0.0.1:8428`), `node_exporter` (`127.0.0.1:9100`),
+   Grafana (`127.0.0.1:3000`, HTTPS-подпуть `/grafana/`), провижинит
+   datasource и дашборд, ждёт healthcheck'и и проверяет, что `/metrics`
+   снаружи отдаёт `404`;
+7. копирует и распаковывает релиз в `/opt/note-ai`, перезапускает `note-ai` и
    проверяет `/healthz` локально и по публичному HTTPS-адресу.
 
 Плейбук идемпотентен: повторный запуск не перевыпускает сертификат и
@@ -343,6 +355,7 @@ Ansible с тегами `provision,release`: идемпотентно приво
 | Secret | `NOTEAI_REGISTRATION_CODE` | код приглашения для регистрации (`code`-режим) |
 | Secret | `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
 | Secret | `NOTEAI_DOMAIN` | домен для nginx, certbot и healthcheck (`87-247-142-229.sslip.io`) |
+| Secret | `GRAFANA_ADMIN_PASSWORD` | пароль администратора Grafana (`admin`), пишется только в `/etc/grafana/grafana.env` (0600) |
 | Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
 | Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
 | Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
@@ -364,7 +377,42 @@ HTTPS — сертификат Let's Encrypt (webroot, автопродлени�
 - заголовки `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
   `Permissions-Policy`, CSP и HSTS;
 - `limit_req` по IP: `5r/m` на `/api/v1/auth/login|register`, `20r/m` на
-  `/api/v1/plans/parse`, ответ при превышении — `429`.
+  `/api/v1/plans/parse`, ответ при превышении — `429`;
+- `/metrics` приложения снаружи закрыт (`404` в nginx), его скрейпит только
+  локальная VictoriaMetrics; порты `8428`, `9100`, `3000` слушают только
+  `127.0.0.1`.
+
+### Мониторинг
+
+Стек поднимается автоматически тем же Ansible-плейбуком (тег `provision`,
+то есть на каждом push в `main` и при ручном запуске `provision`):
+
+- **Приложение** отдаёт Prometheus-метрики на `GET /metrics` локально
+  (`127.0.0.1:8080`): HTTP-запросы/ошибки/задержки по маршрутам, запуски
+  ИИ-агента и стриминговые дельты, вызовы инструментов, подтверждения,
+  pending-действия, запросы к LLM и эмбеддингам, RAG-поиск/индексация,
+  Go/process-метрики;
+- **VictoriaMetrics single-node** (`deploy/ansible/templates/victoriametrics.*.j2`)
+  слушает `127.0.0.1:8428`, скрейпит `note-ai /metrics` и `node_exporter`
+  каждые 15 секунд, хранит данные 7 дней (`-retentionPeriod=7d`) и не
+  принимает данные, если свободного места меньше 300 МБ;
+- **node_exporter** слушает `127.0.0.1:9100` с системным коллектором;
+- **Grafana 13.4** слушает `127.0.0.1:3000` и доступна по HTTPS на
+  `https://<домен>/grafana/` (вход `admin` / пароль из секрета
+  `GRAFANA_ADMIN_PASSWORD`), с провижинингом datasource `VictoriaMetrics` и
+  дашбордом **Note AI / AI-агент** (20 панелей: доступность сервисов,
+  маршруты HTTP, агент, инструменты, подтверждения, LLM, RAG, CPU/RAM/диск VPS,
+  память процесса API). Аналитика и проверка обновлений Grafana отключены.
+
+Алертинга пока нет по договорённости; при необходимости добавляется
+`vmalert` или правила Grafana отдельным шагом. Метрики и дашборд не содержат
+секретов и PII: только агрегированные счётчики и гистограммы.
+
+Локальная проверка метрик:
+
+```bash
+curl -sS http://127.0.0.1:8095/metrics | grep '^noteai_'
+```
 
 CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов, сборка веба
 (artifact `note-ai-web`) и Metro-бандл мобильного приложения
@@ -389,6 +437,9 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
 - В истории заметок нет версионирования и совместного доступа — у каждого
   пользователя свои заметки и планы.
 - SQLite и один процесс API: для личного сервиса этого достаточно.
+- Мониторинг работает на том же VPS 1 vCPU / 1 ГБ RAM (VictoriaMetrics,
+  Grafana, node_exporter в systemd с MemoryMax); retention метрик — 7 дней,
+  алертов и vmalert пока нет. Grafana хранит свой SQLite в `/var/lib/grafana`.
 
 ## Результаты Дня 31
 

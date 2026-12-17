@@ -37,6 +37,14 @@
     noteai_embedding_base_url: "{{ lookup('env', 'EMBEDDING_BASE_URL') | default(noteai_llm_base_url, true) }}"
     noteai_embedding_model: "{{ lookup('env', 'EMBEDDING_MODEL') | default('opencode-go/qwen3-embedding-8b', true) }}"
 
+    noteai_grafana_password: "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD') | default('', true) }}"
+
+    victoriametrics_version: "1.158.0"
+    victoriametrics_retention: "7d"
+    victoriametrics_min_free_disk: "300MB"
+    node_exporter_version: "1.13.1"
+    grafana_version: "13.4.0"
+
     noteai_site_available: /etc/nginx/sites-available/note-ai.conf
     noteai_site_enabled: /etc/nginx/sites-enabled/note-ai.conf
     noteai_limits_conf: /etc/nginx/conf.d/note-ai-limits.conf
@@ -60,6 +68,21 @@
     - name: Restart note-ai
       ansible.builtin.systemd:
         name: note-ai
+        state: restarted
+
+    - name: Restart victoriametrics
+      ansible.builtin.systemd:
+        name: victoriametrics
+        state: restarted
+
+    - name: Restart node-exporter
+      ansible.builtin.systemd:
+        name: node-exporter
+        state: restarted
+
+    - name: Restart grafana
+      ansible.builtin.systemd:
+        name: grafana
         state: restarted
 
   tasks:
@@ -111,9 +134,10 @@
         that:
           - noteai_openai_key | length > 0
           - noteai_registration_code | length > 0
+          - noteai_grafana_password | length > 0
         fail_msg: >-
-          Не заданы секреты OPENAI_API_KEY или NOTEAI_REGISTRATION_CODE
-          (Secrets репозитория GitHub Actions).
+          Не заданы секреты OPENAI_API_KEY, NOTEAI_REGISTRATION_CODE или
+          GRAFANA_ADMIN_PASSWORD (Secrets репозитория GitHub Actions).
       tags: [provision]
 
     - name: Render environment file
@@ -226,6 +250,288 @@
         state: started
       tags: [provision]
 
+    # --- monitoring: VictoriaMetrics + node_exporter + Grafana ------------
+    - name: Create monitoring system groups
+      ansible.builtin.group:
+        name: "{{ item }}"
+        system: true
+      loop:
+        - victoriametrics
+        - node_exporter
+        - grafana
+      tags: [provision]
+
+    - name: Create monitoring system users
+      ansible.builtin.user:
+        name: "{{ item }}"
+        group: "{{ item }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+      loop:
+        - victoriametrics
+        - node_exporter
+        - grafana
+      tags: [provision]
+
+    - name: Create monitoring directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/var/cache/note-ai", owner: root, group: root, mode: "0755" }
+        - { path: "/etc/victoriametrics", owner: root, group: root, mode: "0755" }
+        - { path: "/var/lib/victoriametrics", owner: victoriametrics, group: victoriametrics, mode: "0750" }
+        - { path: "/opt/victoriametrics-{{ victoriametrics_version }}", owner: root, group: root, mode: "0755" }
+        - { path: "/opt/node_exporter-{{ node_exporter_version }}", owner: root, group: root, mode: "0755" }
+        - { path: "/etc/grafana", owner: root, group: grafana, mode: "0750" }
+        - { path: "/etc/grafana/provisioning", owner: root, group: grafana, mode: "0750" }
+        - { path: "/etc/grafana/provisioning/datasources", owner: root, group: grafana, mode: "0750" }
+        - { path: "/etc/grafana/provisioning/dashboards", owner: root, group: grafana, mode: "0750" }
+        - { path: "/var/lib/grafana", owner: grafana, group: grafana, mode: "0750" }
+        - { path: "/var/lib/grafana/dashboards", owner: grafana, group: grafana, mode: "0750" }
+        - { path: "/var/lib/grafana/plugins", owner: grafana, group: grafana, mode: "0750" }
+        - { path: "/var/log/grafana", owner: grafana, group: grafana, mode: "0750" }
+        - { path: "/opt/grafana-{{ grafana_version }}", owner: root, group: root, mode: "0755" }
+      tags: [provision]
+
+    - name: Download VictoriaMetrics
+      ansible.builtin.get_url:
+        url: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v{{ victoriametrics_version }}/victoria-metrics-linux-amd64-v{{ victoriametrics_version }}.tar.gz"
+        dest: "/var/cache/note-ai/victoria-metrics-{{ victoriametrics_version }}.tar.gz"
+        mode: "0644"
+        timeout: 60
+      tags: [provision]
+
+    - name: Install VictoriaMetrics binary
+      ansible.builtin.unarchive:
+        src: "/var/cache/note-ai/victoria-metrics-{{ victoriametrics_version }}.tar.gz"
+        dest: "/opt/victoriametrics-{{ victoriametrics_version }}"
+        remote_src: true
+        creates: "/opt/victoriametrics-{{ victoriametrics_version }}/victoria-metrics-prod"
+      tags: [provision]
+
+    - name: Ensure VictoriaMetrics binary is executable
+      ansible.builtin.file:
+        path: "/opt/victoriametrics-{{ victoriametrics_version }}/victoria-metrics-prod"
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [provision]
+
+    - name: Download node_exporter
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        dest: "/var/cache/note-ai/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        mode: "0644"
+        timeout: 60
+      tags: [provision]
+
+    - name: Install node_exporter binary
+      ansible.builtin.unarchive:
+        src: "/var/cache/note-ai/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        dest: "/opt/node_exporter-{{ node_exporter_version }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "/opt/node_exporter-{{ node_exporter_version }}/node_exporter"
+      tags: [provision]
+
+    - name: Ensure node_exporter binary is executable
+      ansible.builtin.file:
+        path: "/opt/node_exporter-{{ node_exporter_version }}/node_exporter"
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [provision]
+
+    - name: Download Grafana
+      ansible.builtin.get_url:
+        url: "https://dl.grafana.com/oss/release/grafana-{{ grafana_version }}.linux-amd64.tar.gz"
+        dest: "/var/cache/note-ai/grafana-{{ grafana_version }}.linux-amd64.tar.gz"
+        mode: "0644"
+        timeout: 60
+      tags: [provision]
+
+    - name: Install Grafana
+      ansible.builtin.unarchive:
+        src: "/var/cache/note-ai/grafana-{{ grafana_version }}.linux-amd64.tar.gz"
+        dest: "/opt/grafana-{{ grafana_version }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "/opt/grafana-{{ grafana_version }}/bin/grafana"
+      tags: [provision]
+
+    - name: Ensure Grafana binary is executable
+      ansible.builtin.file:
+        path: "/opt/grafana-{{ grafana_version }}/bin/grafana"
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [provision]
+
+    - name: Render VictoriaMetrics scrape config
+      ansible.builtin.template:
+        src: templates/victoriametrics.scrape.yml.j2
+        dest: /etc/victoriametrics/scrape.yml
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart victoriametrics
+      tags: [provision]
+
+    - name: Render VictoriaMetrics systemd unit
+      ansible.builtin.template:
+        src: templates/victoriametrics.service.j2
+        dest: /etc/systemd/system/victoriametrics.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart victoriametrics
+      tags: [provision]
+
+    - name: Render node_exporter systemd unit
+      ansible.builtin.template:
+        src: templates/node-exporter.service.j2
+        dest: /etc/systemd/system/node-exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart node-exporter
+      tags: [provision]
+
+    - name: Render Grafana config
+      ansible.builtin.template:
+        src: templates/grafana.ini.j2
+        dest: /etc/grafana/grafana.ini
+        owner: root
+        group: grafana
+        mode: "0640"
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Render Grafana environment file
+      ansible.builtin.template:
+        src: templates/grafana.env.j2
+        dest: /etc/grafana/grafana.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Render Grafana systemd unit
+      ansible.builtin.template:
+        src: templates/grafana.service.j2
+        dest: /etc/systemd/system/grafana.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Copy Grafana datasource provisioning
+      ansible.builtin.copy:
+        src: files/grafana-datasource.yml
+        dest: /etc/grafana/provisioning/datasources/victoriametrics.yml
+        owner: root
+        group: grafana
+        mode: "0640"
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Copy Grafana dashboard provider
+      ansible.builtin.copy:
+        src: files/grafana-dashboards.yml
+        dest: /etc/grafana/provisioning/dashboards/note-ai.yml
+        owner: root
+        group: grafana
+        mode: "0640"
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Copy Grafana Note AI dashboard
+      ansible.builtin.copy:
+        src: files/note-ai-dashboard.json
+        dest: /var/lib/grafana/dashboards/note-ai-dashboard.json
+        owner: grafana
+        group: grafana
+        mode: "0640"
+      notify: Restart grafana
+      tags: [provision]
+
+    - name: Enable and start monitoring services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - victoriametrics
+        - node-exporter
+        - grafana
+      tags: [provision]
+
+    - name: Apply monitoring configuration changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for VictoriaMetrics health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/health
+        status_code: 200
+      register: noteai_vm_health
+      until: noteai_vm_health.status == 200
+      retries: 30
+      delay: 1
+      tags: [provision]
+
+    - name: Wait for node_exporter metrics
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9100/metrics
+        status_code: 200
+      register: noteai_node_health
+      until: noteai_node_health.status == 200
+      retries: 30
+      delay: 1
+      tags: [provision]
+
+    - name: Wait for Grafana health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/grafana/api/health
+        status_code: 200
+      register: noteai_grafana_health
+      until: noteai_grafana_health.status == 200
+      retries: 30
+      delay: 1
+      tags: [provision]
+
+    - name: Wait for public Grafana health
+      ansible.builtin.uri:
+        url: "https://{{ noteai_domain }}/grafana/api/health"
+        status_code: 200
+        return_content: true
+      register: noteai_public_grafana
+      until: noteai_public_grafana.status == 200
+      retries: 15
+      delay: 2
+      delegate_to: localhost
+      become: false
+      tags: [provision]
+
+    - name: Verify /metrics is not exposed publicly
+      ansible.builtin.uri:
+        url: "https://{{ noteai_domain }}/metrics"
+        status_code: 404
+      register: noteai_public_metrics
+      delegate_to: localhost
+      become: false
+      tags: [provision]
+
     # --- release -----------------------------------------------------------
     - name: Check release archive exists
       ansible.builtin.stat:
@@ -324,4 +630,18 @@
       delay: 2
       delegate_to: localhost
       become: false
+      tags: [release]
+
+    - name: Wait for VictoriaMetrics to scrape note-ai
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:8428/api/v1/query?query=up%7Bjob%3D%22note-ai%22%7D'
+        status_code: 200
+        return_content: true
+      register: noteai_vm_query
+      until: >-
+        noteai_vm_query.status == 200
+        and (noteai_vm_query.json.data.result | default([]) | length) > 0
+        and noteai_vm_query.json.data.result[0].value[1] == '1'
+      retries: 30
+      delay: 2
       tags: [release]

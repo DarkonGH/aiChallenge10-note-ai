@@ -1,0 +1,275 @@
+// Package metrics defines Prometheus metrics for Note AI.
+package metrics
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+var (
+	httpBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+	askBuckets  = []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+)
+
+// Metrics holds all Prometheus collectors of the service.
+type Metrics struct {
+	registry *prometheus.Registry
+
+	HTTPRequests *prometheus.CounterVec
+	HTTPDuration *prometheus.HistogramVec
+
+	AskRuns     *prometheus.CounterVec
+	AskDuration prometheus.Histogram
+	AskDeltas   prometheus.Counter
+
+	AgentToolCalls     *prometheus.CounterVec
+	AgentConfirmations *prometheus.CounterVec
+	PendingActions     prometheus.Gauge
+
+	LLMRequests       *prometheus.CounterVec
+	LLMDuration       *prometheus.HistogramVec
+	EmbeddingRequests *prometheus.CounterVec
+	EmbeddingDuration *prometheus.HistogramVec
+	RAGSearch         *prometheus.CounterVec
+	RAGIndex          *prometheus.CounterVec
+	RAGSearchDuration prometheus.Histogram
+}
+
+// New creates an isolated Prometheus registry with Go/process metrics and all
+// Note AI collectors registered.
+func New() *Metrics {
+	reg := prometheus.NewRegistry()
+	m := &Metrics{
+		registry: reg,
+		HTTPRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_http_requests_total",
+			Help: "Total HTTP requests by method, route and status.",
+		}, []string{"method", "route", "status"}),
+		HTTPDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "noteai_http_request_duration_seconds",
+			Help:    "HTTP request duration in seconds.",
+			Buckets: httpBuckets,
+		}, []string{"method", "route"}),
+		AskRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_ask_runs_total",
+			Help: "Completed agent ask runs by outcome.",
+		}, []string{"outcome"}),
+		AskDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "noteai_ask_duration_seconds",
+			Help:    "Agent ask run duration in seconds.",
+			Buckets: askBuckets,
+		}),
+		AskDeltas: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "noteai_ask_deltas_total",
+			Help: "Total streamed answer deltas sent to clients.",
+		}),
+		AgentToolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_agent_tool_calls_total",
+			Help: "Agent tool calls by tool and outcome.",
+		}, []string{"tool", "outcome"}),
+		AgentConfirmations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_agent_confirmations_total",
+			Help: "Agent confirmation decisions by result.",
+		}, []string{"result"}),
+		PendingActions: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "noteai_pending_actions",
+			Help: "Number of active agent actions waiting for confirmation.",
+		}),
+		LLMRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_llm_requests_total",
+			Help: "LLM streaming requests by model and outcome.",
+		}, []string{"model", "outcome"}),
+		LLMDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "noteai_llm_request_duration_seconds",
+			Help:    "LLM streaming request duration in seconds.",
+			Buckets: askBuckets,
+		}, []string{"model"}),
+		EmbeddingRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_embedding_requests_total",
+			Help: "Embeddings requests by model and outcome.",
+		}, []string{"model", "outcome"}),
+		EmbeddingDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "noteai_embedding_request_duration_seconds",
+			Help:    "Embeddings request duration in seconds.",
+			Buckets: askBuckets,
+		}, []string{"model"}),
+		RAGSearch: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_rag_search_total",
+			Help: "RAG search operations by outcome.",
+		}, []string{"outcome"}),
+		RAGIndex: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_rag_index_total",
+			Help: "RAG note indexing operations by outcome.",
+		}, []string{"outcome"}),
+		RAGSearchDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "noteai_rag_search_duration_seconds",
+			Help:    "RAG search duration in seconds.",
+			Buckets: askBuckets,
+		}),
+	}
+
+	reg.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		m.HTTPRequests,
+		m.HTTPDuration,
+		m.AskRuns,
+		m.AskDuration,
+		m.AskDeltas,
+		m.AgentToolCalls,
+		m.AgentConfirmations,
+		m.PendingActions,
+		m.LLMRequests,
+		m.LLMDuration,
+		m.EmbeddingRequests,
+		m.EmbeddingDuration,
+		m.RAGSearch,
+		m.RAGIndex,
+		m.RAGSearchDuration,
+	)
+	return m
+}
+
+// Handler returns the Prometheus exposition handler.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+}
+
+// Outcome maps an operation error to a low-cardinality outcome label.
+func Outcome(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	return "error"
+}
+
+// ObserveAsk records one finished agent ask run.
+func (m *Metrics) ObserveAsk(outcome string, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	m.AskRuns.WithLabelValues(outcome).Inc()
+	m.AskDuration.Observe(elapsed.Seconds())
+}
+
+// ObserveToolCall records one agent tool call attempt.
+func (m *Metrics) ObserveToolCall(tool, outcome string) {
+	if m == nil {
+		return
+	}
+	m.AgentToolCalls.WithLabelValues(tool, outcome).Inc()
+}
+
+// ObserveConfirmation records a confirmation decision or lookup result.
+func (m *Metrics) ObserveConfirmation(result string) {
+	if m == nil {
+		return
+	}
+	m.AgentConfirmations.WithLabelValues(result).Inc()
+}
+
+// ObserveLLM records one LLM streaming request.
+func (m *Metrics) ObserveLLM(model string, err error, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	outcome := Outcome(err)
+	m.LLMRequests.WithLabelValues(model, outcome).Inc()
+	m.LLMDuration.WithLabelValues(model).Observe(elapsed.Seconds())
+}
+
+// ObserveEmbedding records one embeddings request.
+func (m *Metrics) ObserveEmbedding(model string, err error, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	outcome := Outcome(err)
+	m.EmbeddingRequests.WithLabelValues(model, outcome).Inc()
+	m.EmbeddingDuration.WithLabelValues(model).Observe(elapsed.Seconds())
+}
+
+// ObserveRAGSearch records one RAG search operation.
+func (m *Metrics) ObserveRAGSearch(err error, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	m.RAGSearch.WithLabelValues(Outcome(err)).Inc()
+	m.RAGSearchDuration.Observe(elapsed.Seconds())
+}
+
+// ObserveRAGIndex records one RAG indexing operation.
+func (m *Metrics) ObserveRAGIndex(err error) {
+	if m == nil {
+		return
+	}
+	m.RAGIndex.WithLabelValues(Outcome(err)).Inc()
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wrote {
+		r.status = code
+		r.wrote = true
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if !r.wrote {
+		r.status = http.StatusOK
+		r.wrote = true
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func routePattern(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	return "unmatched"
+}
+
+// Middleware records HTTP request counts, statuses and durations. The /metrics
+// endpoint itself is excluded to keep scrape noise out of dashboards.
+func (m *Metrics) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		route := routePattern(r)
+		m.HTTPRequests.WithLabelValues(r.Method, route, strconv.Itoa(rec.status)).Inc()
+		m.HTTPDuration.WithLabelValues(r.Method, route).Observe(time.Since(start).Seconds())
+	})
+}

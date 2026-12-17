@@ -13,6 +13,7 @@ import (
 
 	"noteai/internal/agent"
 	"noteai/internal/embeddings"
+	"noteai/internal/metrics"
 	"noteai/internal/search"
 	"noteai/internal/store"
 )
@@ -25,10 +26,11 @@ const (
 
 // Service indexes notes with embeddings and searches their fragments.
 type Service struct {
-	store  *store.Store
-	embed  *embeddings.Client
-	model  string
-	logger *slog.Logger
+	store   *store.Store
+	embed   *embeddings.Client
+	model   string
+	logger  *slog.Logger
+	Metrics *metrics.Metrics
 }
 
 // New builds a RAG service for the given embedding model.
@@ -40,7 +42,14 @@ func New(st *store.Store, embed *embeddings.Client, model string, logger *slog.L
 func (s *Service) Model() string { return s.model }
 
 // IndexNote (re)builds all chunks and embeddings of a note.
-func (s *Service) IndexNote(ctx context.Context, userID int64, note store.Note) error {
+func (s *Service) IndexNote(ctx context.Context, userID int64, note store.Note) (err error) {
+	defer func() {
+		s.Metrics.ObserveRAGIndex(err)
+	}()
+	return s.indexNote(ctx, userID, note)
+}
+
+func (s *Service) indexNote(ctx context.Context, userID int64, note store.Note) error {
 	texts := ChunkNote(note)
 	if len(texts) == 0 {
 		return s.store.ReplaceNoteChunks(ctx, userID, note.ID, nil)
@@ -63,7 +72,15 @@ func (s *Service) DeleteNote(ctx context.Context, userID, noteID int64) error {
 
 // SearchNotes embeds the query, lazily indexes missing notes and returns the
 // best matching fragments (hybrid of cosine similarity and lexical overlap).
-func (s *Service) SearchNotes(ctx context.Context, userID int64, query, tag string, limit int) ([]agent.NoteMatch, error) {
+func (s *Service) SearchNotes(ctx context.Context, userID int64, query, tag string, limit int) (matches []agent.NoteMatch, err error) {
+	start := time.Now()
+	defer func() {
+		s.Metrics.ObserveRAGSearch(err, time.Since(start))
+	}()
+	return s.searchNotes(ctx, userID, query, tag, limit)
+}
+
+func (s *Service) searchNotes(ctx context.Context, userID int64, query, tag string, limit int) ([]agent.NoteMatch, error) {
 	if limit <= 0 {
 		limit = 5
 	}

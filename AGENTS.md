@@ -13,8 +13,9 @@ services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-к�
   internal/config/       чтение переменных окружения
   internal/embeddings/   OpenAI-совместимый клиент /embeddings (Ollama bge-m3 / gateway qwen3-embedding-8b)
   internal/rag/          чанкинг заметок, note_chunks, гибридный RAG-поиск
-  internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask-агент
+  internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask-агент, /metrics
   internal/llm/          OpenAI-совместимый стриминговый клиент (текст + tool_calls)
+  internal/metrics/      Prometheus-коллекторы, HTTP-middleware, /metrics
   internal/planner/      эвристический разбор дат и извлечение JSON от LLM
   internal/search/       ранжирование заметок
   internal/store/        SQLite: пользователи, заметки, планы, pending_actions, note_chunks, миграции
@@ -26,7 +27,11 @@ apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через
 deploy/                  build-release.sh (релизный архив web + Go linux/amd64)
   ansible/               playbook.yml (теги provision и release), ansible.cfg
     templates/           note-ai.env.j2, note-ai.service.j2,
-                         nginx.conf.j2, nginx-limits.conf.j2
+                         nginx.conf.j2, nginx-limits.conf.j2,
+                         victoriametrics.*, node-exporter.service.j2,
+                         grafana.ini.j2, grafana.env.j2, grafana.service.j2
+    files/               note-ai-dashboard.json, grafana-datasource.yml,
+                         grafana-dashboards.yml
 .github/workflows/       ci.yml (тесты/сборка + артефакты),
                          build-release.yml (reusable сборка релиза),
                          deploy.yml (release-тег Ansible на push в main),
@@ -89,6 +94,11 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   вернёт ошибку инструмента; при удалении заметки чанки удаляются. Чанки и
   поиск всегда фильтруются по `user_id`; эмбеддинги — `internal/embeddings`
   (dev `bge-m3`, prod `opencode-go/qwen3-embedding-8b`).
+- Мониторинг: метрики только через `internal/metrics` с префиксом `noteai_`
+  и низкокардинальными метками (без user_id/URL с id/токенов). `/metrics`
+  доступен только локально; nginx отдаёт снаружи `404`. Стек —
+  VictoriaMetrics + node_exporter + Grafana, разворачивается Ansible в теге
+  `provision`; алертов/vmalert пока нет.
 
 ## Особенности окружения
 
@@ -118,14 +128,20 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
     nginx + TLS через двухфазный certbot webroot).
   - Секреты: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `OPENAI_API_KEY`,
     `NOTEAI_REGISTRATION_CODE`, `EXPO_TOKEN`, `NOTEAI_DOMAIN` (домен для
-    nginx/certbot; входной параметр `domain` в `provision` его переопределяет);
+    nginx/certbot; входной параметр `domain` в `provision` его переопределяет),
+    `GRAFANA_ADMIN_PASSWORD` (пишется в `/etc/grafana/grafana.env`, 0600);
     переменные: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EXTRA_HEADERS`,
     `EMBEDDING_BASE_URL` (по умолчанию `LLM_BASE_URL`), `EMBEDDING_MODEL`
     (по умолчанию `opencode-go/qwen3-embedding-8b`).
   - Домен в workflow и плейбуке не хардкодится: плейбук падает на assert,
     если `domain`/`NOTEAI_DOMAIN` пустой.
   - Секреты читаются `lookup('env', ...)` на раннере и пишутся только в
-    `/opt/note-ai/.env` (0600, `no_log: true`); в git/логи не попадают.
+    `/opt/note-ai/.env` или `/etc/grafana/grafana.env` (0600, `no_log: true`);
+    в git/логи не попадают.
+  - Мониторинг каталоги/юниты: `/etc/victoriametrics`, `/var/lib/victoriametrics`,
+    `/opt/victoriametrics-<version>`, `/opt/node_exporter-<version>`,
+    `/opt/grafana-<version>`, `/etc/grafana`, `/var/lib/grafana`,
+    `/var/log/grafana`; Grafana доступна через nginx на `/grafana/`.
   - Шаблоны nginx/юнита — в `deploy/ansible/templates/`; старых статических
     `deploy/nginx.conf`, `deploy/note-ai.service`, `bootstrap.sh`, `provision.sh` нет.
 - APK собирается в `.github/workflows/mobile-release.yml` (EAS local с

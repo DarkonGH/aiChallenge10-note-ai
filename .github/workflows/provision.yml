@@ -47,6 +47,7 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NOTEAI_REGISTRATION_CODE: ${{ secrets.NOTEAI_REGISTRATION_CODE }}
+          GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_EXTRA_HEADERS: ${{ vars.LLM_EXTRA_HEADERS }}

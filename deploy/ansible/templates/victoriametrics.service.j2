@@ -1,0 +1,28 @@
+[Unit]
+Description=VictoriaMetrics single-node
+Documentation=https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/
+Wants=network-online.target
+After=network-online.target note-ai.service
+
+[Service]
+Type=simple
+User=victoriametrics
+Group=victoriametrics
+ExecStart=/opt/victoriametrics-{{ victoriametrics_version }}/victoria-metrics-prod \
+  -httpListenAddr=127.0.0.1:8428 \
+  -storageDataPath=/var/lib/victoriametrics \
+  -retentionPeriod={{ victoriametrics_retention }} \
+  -storage.minFreeDiskSpaceBytes={{ victoriametrics_min_free_disk }} \
+  -memory.allowedBytes=128MB \
+  -promscrape.config=/etc/victoriametrics/scrape.yml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/victoriametrics
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

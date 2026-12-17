@@ -108,3 +108,16 @@ func randomID() (string, error) {
 	}
 	return hex.EncodeToString(buf), nil
 }
+
+// CountActivePendingActions returns the number of unused, non-expired actions
+// waiting for confirmation.
+func (s *Store) CountActivePendingActions(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pending_actions WHERE used = 0 AND expires_at > ?`,
+		now.UTC().UnixMilli(),
+	).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count pending actions: %w", err)
+	}
+	return n, nil
+}

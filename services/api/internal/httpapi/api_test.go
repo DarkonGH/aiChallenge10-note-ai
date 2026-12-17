@@ -20,6 +20,7 @@ import (
 	"noteai/internal/config"
 	"noteai/internal/embeddings"
 	"noteai/internal/llm"
+	"noteai/internal/metrics"
 	"noteai/internal/rag"
 	"noteai/internal/store"
 )
@@ -114,9 +115,14 @@ func newAPI(t *testing.T, token string, upstream http.Handler, mutate func(*conf
 		mutate(&cfg)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
 	embed := embeddings.New(cfg.EmbeddingBaseURL, "", cfg.EmbeddingModel, 10*time.Second)
+	embed.Metrics = m
 	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
-	api := New(cfg, st, llm.New(up.URL, "", "fake-model", 10*time.Second), ragSvc, logger)
+	ragSvc.Metrics = m
+	client := llm.New(up.URL, "", "fake-model", 10*time.Second)
+	client.Metrics = m
+	api := New(cfg, st, client, ragSvc, logger, m)
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
 	return srv, st
@@ -1111,6 +1117,44 @@ func TestHealth(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"status":"ok"`)) {
 		t.Fatalf("unexpected health: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	srv, _ := newAPI(t, "", nil, nil)
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/auth/register", "", `{"handle":"metrics","password":"s3cret-pass"}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register: %d %s", resp.StatusCode, body)
+	}
+	var reg authResponse
+	if err := json.Unmarshal(body, &reg); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", reg.Token, `{"question":"привет"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	mresp, err := http.Get(srv.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("metrics: %v", err)
+	}
+	defer mresp.Body.Close()
+	mbody, _ := io.ReadAll(mresp.Body)
+	if mresp.StatusCode != http.StatusOK {
+		t.Fatalf("metrics status: %d %s", mresp.StatusCode, mbody)
+	}
+	for _, want := range []string{
+		`noteai_http_requests_total{method="POST",route="/api/v1/ask",status="200"} 1`,
+		`noteai_http_request_duration_seconds_bucket`,
+		`noteai_ask_runs_total{outcome="done"} 1`,
+		`noteai_ask_deltas_total`,
+		`noteai_llm_requests_total{model="fake-model",outcome="ok"} 1`,
+		`go_goroutines`,
+		`noteai_pending_actions 0`,
+	} {
+		if !bytes.Contains(mbody, []byte(want)) {
+			t.Errorf("metrics output missing %q\n%s", want, mbody)
+		}
 	}
 }
 
