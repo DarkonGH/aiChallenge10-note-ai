@@ -72,11 +72,11 @@ func tool(name, description string, parameters map[string]any) llm.Tool {
 // Specs returns the OpenAI function schemas for all agent tools.
 func Specs() []llm.Tool {
 	return []llm.Tool{
-		tool(SearchNotes, "Найти заметки пользователя по подстроке в заголовке/тексте/тегах и/или по тегу.", obj(map[string]any{
-			"query": prop("string", "Подстрока для поиска (необязательно)"),
-			"tag":   prop("string", "Тег для фильтра, например авто (необязательно)"),
-			"limit": prop("integer", "Сколько заметок вернуть, по умолчанию 10, максимум 50"),
-		})),
+		tool(SearchNotes, "RAG-поиск по заметкам пользователя: семантические фрагменты по смыслу запроса плюс фильтр по тегу. Возвращает сниппеты с note_id, score и chunk_index.", obj(map[string]any{
+			"query": prop("string", "Поисковый запрос по смыслу"),
+			"tag":   prop("string", "Тег для фильтра, например поездка (необязательно)"),
+			"limit": prop("integer", "Сколько фрагментов вернуть, по умолчанию 5, максимум 20"),
+		}, "query")),
 		tool(GetNote, "Получить одну заметку пользователя по id.", obj(map[string]any{
 			"id": prop("integer", "id заметки"),
 		}, "id")),
@@ -157,8 +157,9 @@ func Summarize(name, rawArgs string) string {
 }
 
 // Execute parses the tool arguments, runs the tool against the store and
-// returns a JSON-serialisable result.
-func Execute(ctx context.Context, st *store.Store, userID int64, loc *time.Location, now time.Time, name, rawArgs string) (any, error) {
+// returns a JSON-serialisable result. When a Searcher is given, search_notes
+// performs semantic RAG retrieval over embedded note fragments.
+func Execute(ctx context.Context, st *store.Store, userID int64, loc *time.Location, now time.Time, name, rawArgs string, searchers ...Searcher) (any, error) {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -184,10 +185,20 @@ func Execute(ctx context.Context, st *store.Store, userID int64, loc *time.Locat
 			return nil, err
 		}
 		if in.Limit <= 0 {
-			in.Limit = 10
+			in.Limit = 5
 		}
-		if in.Limit > 50 {
-			in.Limit = 50
+		if in.Limit > 20 {
+			in.Limit = 20
+		}
+		if len(searchers) > 0 && searchers[0] != nil {
+			matches, err := searchers[0].SearchNotes(ctx, userID, in.Query, in.Tag, in.Limit)
+			if err != nil {
+				return nil, fmt.Errorf("semantic search failed: %w", err)
+			}
+			if matches == nil {
+				matches = []NoteMatch{}
+			}
+			return map[string]any{"notes": matches, "count": len(matches)}, nil
 		}
 		notes, err := st.All(ctx, userID)
 		if err != nil {

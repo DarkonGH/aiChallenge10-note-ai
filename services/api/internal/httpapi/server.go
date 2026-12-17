@@ -16,6 +16,7 @@ import (
 	"noteai/internal/auth"
 	"noteai/internal/config"
 	"noteai/internal/llm"
+	"noteai/internal/rag"
 	"noteai/internal/store"
 )
 
@@ -24,12 +25,13 @@ type API struct {
 	cfg   config.Config
 	store *store.Store
 	llm   *llm.Client
+	rag   *rag.Service
 	log   *slog.Logger
 }
 
 // New builds the HTTP API.
-func New(cfg config.Config, st *store.Store, client *llm.Client, log *slog.Logger) *API {
-	return &API{cfg: cfg, store: st, llm: client, log: log}
+func New(cfg config.Config, st *store.Store, client *llm.Client, ragSvc *rag.Service, log *slog.Logger) *API {
+	return &API{cfg: cfg, store: st, llm: client, rag: ragSvc, log: log}
 }
 
 type userCtxKey struct{}

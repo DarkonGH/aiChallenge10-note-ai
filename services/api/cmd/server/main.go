@@ -14,8 +14,10 @@ import (
 	_ "time/tzdata"
 
 	"noteai/internal/config"
+	"noteai/internal/embeddings"
 	"noteai/internal/httpapi"
 	"noteai/internal/llm"
+	"noteai/internal/rag"
 	"noteai/internal/store"
 )
 
@@ -39,7 +41,10 @@ func main() {
 
 	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.RequestTimeout)
 	client.Extra = cfg.LLMExtraHeaders
-	api := httpapi.New(cfg, st, client, logger)
+	embed := embeddings.New(cfg.EmbeddingBaseURL, cfg.EmbeddingAPIKey, cfg.EmbeddingModel, 20*time.Second)
+	embed.Extra = cfg.EmbeddingExtraHeaders
+	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
+	api := httpapi.New(cfg, st, client, ragSvc, logger)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -48,7 +53,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL,
+		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL, "embedding_model", cfg.EmbeddingModel, "embedding_base", cfg.EmbeddingBaseURL,
 			"dev_token", cfg.APIToken != "", "registration", cfg.Registration, "tz", cfg.DefaultTimezone)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server", "err", err)

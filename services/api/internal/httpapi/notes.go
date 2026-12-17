@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -52,6 +53,7 @@ func (a *API) createNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "cannot create note")
 		return
 	}
+	a.indexNote(r.Context(), userIDFrom(r.Context()), note)
 	writeJSON(w, http.StatusCreated, note)
 }
 
@@ -99,6 +101,7 @@ func (a *API) updateNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "cannot update note")
 		return
 	}
+	a.indexNote(r.Context(), userIDFrom(r.Context()), note)
 	writeJSON(w, http.StatusOK, note)
 }
 
@@ -118,5 +121,21 @@ func (a *API) deleteNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "cannot delete note")
 		return
 	}
+	if a.rag != nil {
+		if err := a.rag.DeleteNote(r.Context(), userIDFrom(r.Context()), id); err != nil {
+			a.log.Warn("delete note chunks", "note", id, "err", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) indexNote(ctx context.Context, userID int64, note store.Note) {
+	if a.rag == nil {
+		return
+	}
+	if err := a.rag.IndexNote(ctx, userID, note); err != nil {
+		a.log.Warn("index note for rag", "note", note.ID, "err", err)
+		// Do not keep stale chunks: the next search will retry indexing.
+		_ = a.rag.DeleteNote(ctx, userID, note.ID)
+	}
 }

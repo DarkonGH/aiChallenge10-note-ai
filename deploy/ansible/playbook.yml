@@ -34,6 +34,8 @@
     noteai_llm_base_url: "{{ lookup('env', 'LLM_BASE_URL') | default('https://opencode.ai/inference/openai/v1', true) }}"
     noteai_llm_model: "{{ lookup('env', 'LLM_MODEL') | default('opencode-go/deepseek-v4.1-flash', true) }}"
     noteai_llm_extra_headers: "{{ lookup('env', 'LLM_EXTRA_HEADERS') | default('x-opencode-session: note-ai', true) }}"
+    noteai_embedding_base_url: "{{ lookup('env', 'EMBEDDING_BASE_URL') | default(noteai_llm_base_url, true) }}"
+    noteai_embedding_model: "{{ lookup('env', 'EMBEDDING_MODEL') | default('opencode-go/qwen3-embedding-8b', true) }}"
 
     noteai_site_available: /etc/nginx/sites-available/note-ai.conf
     noteai_site_enabled: /etc/nginx/sites-enabled/note-ai.conf

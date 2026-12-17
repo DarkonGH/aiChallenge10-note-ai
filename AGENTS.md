@@ -11,11 +11,13 @@ services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-к�
   internal/agent/        инструменты ИИ-агента (заметки/планы) и их валидация
   internal/auth/         argon2id-пароли, токены, валидация логина
   internal/config/       чтение переменных окружения
+  internal/embeddings/   OpenAI-совместимый клиент /embeddings (Ollama bge-m3 / gateway qwen3-embedding-8b)
+  internal/rag/          чанкинг заметок, note_chunks, гибридный RAG-поиск
   internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask-агент
   internal/llm/          OpenAI-совместимый стриминговый клиент (текст + tool_calls)
   internal/planner/      эвристический разбор дат и извлечение JSON от LLM
   internal/search/       ранжирование заметок
-  internal/store/        SQLite: пользователи, заметки, планы, pending_actions, миграции
+  internal/store/        SQLite: пользователи, заметки, планы, pending_actions, note_chunks, миграции
 packages/contracts/      openapi.yaml — источник правды для API и типов
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
@@ -82,6 +84,11 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   подтверждения и не отдавать чужие действия (404).
 - Секреты и ключи моделей — только на сервере; `pending_actions.messages`
   не должны попадать в клиент целиком.
+- RAG: при создании/обновлении заметки чанки переиндексируются
+  (`rag.IndexNote`), при ошибке эмбеддингов старые чанки удаляются и поиск
+  вернёт ошибку инструмента; при удалении заметки чанки удаляются. Чанки и
+  поиск всегда фильтруются по `user_id`; эмбеддинги — `internal/embeddings`
+  (dev `bge-m3`, prod `opencode-go/qwen3-embedding-8b`).
 
 ## Особенности окружения
 
