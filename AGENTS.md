@@ -130,6 +130,8 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
     `deploy/nginx.conf`, `deploy/note-ai.service`, `bootstrap.sh`, `provision.sh` нет.
 - APK собирается в `.github/workflows/mobile-release.yml` (EAS local с
   `EXPO_TOKEN`), артефакт `note-ai-v<version>.apk`; на тег `mobile-v*` —
-  GitHub Release. EAS требует `EAS_NO_VCS=1` из-за SHA-256 репозитория.
+  GitHub Release, но только если тег равен `mobile-v<expo.version>` из
+  `apps/mobile/app.json` (иначе workflow падает). EAS требует `EAS_NO_VCS=1`
+  из-за SHA-256 репозитория.
 - Переменные на VPS — в `/opt/note-ai/.env` (systemd `EnvironmentFile`):
   **без префикса `export`**.

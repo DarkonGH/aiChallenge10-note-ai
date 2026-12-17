@@ -241,7 +241,8 @@ APK собирается автоматически в CI (`.github/workflows/mo
 
 - push в `main` с изменениями `apps/mobile/**` или `packages/client-ts/**` —
   artifact `note-ai-apk-v<version>` (APK + `SHA256SUMS`);
-- тег `mobile-v*` — дополнительно GitHub Release с APK;
+- тег `mobile-v*` — дополнительно GitHub Release с APK; имя тега обязано
+  совпадать с `mobile-v<expo.version>` из `app.json`, иначе сборка падает;
 - ручной запуск — `workflow_dispatch`.
 
 Для сборки в GitHub нужен секрет репозитория `EXPO_TOKEN`
