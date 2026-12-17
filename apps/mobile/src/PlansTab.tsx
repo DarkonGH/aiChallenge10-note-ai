@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Calendar from "expo-calendar";
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "expo-speech-recognition";
@@ -232,6 +232,7 @@ export function PlansTab({ client }: Props) {
   }, [plans]);
 
   return (
+    <KeyboardAvoidingView style={styles.flex} behavior="padding">
     <ScrollView
       style={styles.flex}
       contentContainerStyle={[styles.plansContent, { paddingBottom: 120 + insets.bottom }]}
@@ -367,6 +368,7 @@ export function PlansTab({ client }: Props) {
         </View>
       ))}
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

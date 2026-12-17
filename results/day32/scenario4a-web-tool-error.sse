@@ -1,0 +1,22 @@
+POST /api/v1/ask {"question":"Покажи заметку с id 9999"} -> 200 text/event-stream
+
+event: context
+data: {"model":"opencode-go/deepseek-v4.1-flash","note_ids":[],"notes":6,"plans":2}
+
+event: tool_call
+data: {"arguments":{"id":9999},"id":"call_434db8345f044b00a809858f","name":"get_note"}
+
+event: tool_result
+data: {"id":"call_434db8345f044b00a809858f","name":"get_note","ok":false,"result":{"error":"note #9999 not found"}}
+
+event: delta
+data: {"text":"Заметки с id 9999 нет — сервер вернул ошибку «note #9999 not found». Возможно, id указа"}
+
+event: delta
+data: {"text":"н неверно: если назов"}
+
+event: delta
+data: {"text":"ёте тему или заголовок, я поищу заметку по смыслу."}
+
+event: done
+data: {"chars":158,"elapsed_ms":3789,"notes":6,"plans":2}

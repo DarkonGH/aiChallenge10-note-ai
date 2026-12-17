@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { NoteAiClient } from "@noteai/client-ts";
 import { colors, styles } from "./styles";
@@ -43,6 +43,7 @@ export function AuthView({ client, onAuth, notice }: Props) {
   }
 
   return (
+    <KeyboardAvoidingView style={styles.flex} behavior="padding">
     <ScrollView
       style={styles.flex}
       contentContainerStyle={[styles.authWrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}
@@ -143,5 +144,6 @@ export function AuthView({ client, onAuth, notice }: Props) {
         </Pressable>
       </View>
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

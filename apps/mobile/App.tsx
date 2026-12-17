@@ -7,7 +7,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -439,10 +438,7 @@ function AppInner() {
       {tab === "plans" && <PlansTab client={client} />}
 
       {tab === "ask" && (
-        <KeyboardAvoidingView
-          style={styles.flex}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-        >
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
           <View style={styles.contextRow}>
             <Text style={styles.contextText}>
               {context
@@ -543,6 +539,7 @@ function AppInner() {
       )}
 
       <Modal visible={editorOpen} animationType="slide" transparent onRequestClose={() => setEditorOpen(false)}>
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <View style={styles.modalBackdrop}>
           <View style={[styles.modal, { paddingBottom: insets.bottom + 16 }]}>
             <Text style={styles.modalTitle}>{editing ? "Заметка" : "Новая заметка"}</Text>
@@ -587,6 +584,7 @@ function AppInner() {
             </View>
           </View>
         </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

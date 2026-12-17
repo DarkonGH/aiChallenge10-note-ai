@@ -1,0 +1,101 @@
+POST /api/v1/ask {"question":"Что известно про отель в Казани?"} (EMBEDDING_BASE_URL=http://127.0.0.1:1/v1)
+
+event: context
+data: {"model":"opencode-go/deepseek-v4.1-flash","note_ids":[],"notes":1,"plans":0}
+
+event: tool_call
+data: {"arguments":{"query":"отель в Казани"},"id":"call_4a1cb54de8744e2ca11639e9","name":"search_notes"}
+
+event: tool_result
+data: {"id":"call_4a1cb54de8744e2ca11639e9","name":"search_notes","ok":false,"result":{"error":"semantic search failed: embed note #1: embeddings request: Post \"http://127.0.0.1:1/v1/embeddings\": dial tcp 127.0.0.1:1: connect: connection refused"}}
+
+event: delta
+data: {"text":"Не"}
+
+event: delta
+data: {"text":" получи"}
+
+event: delta
+data: {"text":"лось"}
+
+event: delta
+data: {"text":" найти: сем"}
+
+event: delta
+data: {"text":"антический поиск по замет"}
+
+event: delta
+data: {"text":"кам сейчас не"}
+
+event: delta
+data: {"text":" работает ("}
+
+event: delta
+data: {"text":"сер"}
+
+event: delta
+data: {"text":"вис пои"}
+
+event: delta
+data: {"text":"ска недоступен). Поэтому"}
+
+event: delta
+data: {"text":" я не"}
+
+event: delta
+data: {"text":" могу сказать, что"}
+
+event: delta
+data: {"text":" известно"}
+
+event: delta
+data: {"text":" про"}
+
+event: delta
+data: {"text":" о"}
+
+event: delta
+data: {"text":"тель в Казани."}
+
+event: delta
+data: {"text":" Попробуйте поз"}
+
+event: delta
+data: {"text":"же или"}
+
+event: delta
+data: {"text":","}
+
+event: delta
+data: {"text":" если хоти"}
+
+event: delta
+data: {"text":"те, у"}
+
+event: delta
+data: {"text":"точните"}
+
+event: delta
+data: {"text":" зап"}
+
+event: delta
+data: {"text":"рос — но"}
+
+event: delta
+data: {"text":" пока"}
+
+event: delta
+data: {"text":" поиск по"}
+
+event: delta
+data: {"text":" заметкам недо"}
+
+event: delta
+data: {"text":"ступен"}
+
+event: delta
+data: {"text":"."}
+
+event: done
+data: {"chars":250,"elapsed_ms":3222,"notes":1,"plans":0}
+

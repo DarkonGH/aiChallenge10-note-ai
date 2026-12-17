@@ -22,8 +22,10 @@ data/
 .DS_Store
 *.log
 !results/day31/*.log
+!results/day32/*.log
 coverage/
 
 # build artifacts
 artifacts/
 results/day31/*.mp4
+results/day32/*.mp4
