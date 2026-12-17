@@ -88,6 +88,15 @@
    и планами пользователя: `search_notes`, `get_note`, `list_plans`, `count`,
    `create_note`, `update_note`, `delete_note`, `create_plan`, `update_plan`,
    `delete_plan`. Результат каждого вызова привязан к `user_id`.
+   `search_notes` — это **RAG**: заметки режутся на чанки, для каждого считается
+   эмбеддинг (`internal/embeddings`, `internal/rag`) и хранится в SQLite
+   (`note_chunks`); запрос пользователя тоже переводится в вектор, после чего
+   гибридный скор (косинус + лексическое пересечение) выбирает лучшие
+   фрагменты с `note_id`, сниппетом и score. Локально используется Ollama
+   `bge-m3`, в продакшене — `opencode-go/qwen3-embedding-8b` через тот же
+   шлюз. Чанки пересобираются при изменении заметки, удаляются вместе с ней,
+   а при ошибке эмбеддингов инструмент возвращает ошибку (модель сообщает
+   о проблеме, а не выдумывает ответ).
 4. Модель сама выбирает инструмент и аргументы. Инструменты чтения выполняются
    сразу, результат возвращается модели в диалог. Изменяющие инструменты
    выполняются **только после подтверждения**: сервер сохраняет действие
@@ -147,7 +156,11 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | `LLM_MODEL` | `qwen2.5:7b` | модель |
 | `OPENAI_API_KEY` | — | ключ провайдера (только на сервере) |
 | `LLM_EXTRA_HEADERS` | — | доп. заголовки шлюза: `Name: value; ...` |
-| `NOTEAI_CONTEXT_NOTES` / `NOTEAI_CONTEXT_CHARS` | `5` / `6000` | размер контекста |
+| `EMBEDDING_BASE_URL` | как `LLM_BASE_URL` | endpoint эмбеддингов для RAG |
+| `EMBEDDING_MODEL` | `bge-m3` | модель эмбеддингов (прод: `opencode-go/qwen3-embedding-8b`) |
+| `EMBEDDING_API_KEY` | как `OPENAI_API_KEY` | ключ эмбеддингов |
+| `EMBEDDING_EXTRA_HEADERS` | как `LLM_EXTRA_HEADERS` | доп. заголовки шлюза для эмбеддингов |
+| `NOTEAI_CONTEXT_NOTES` / `NOTEAI_CONTEXT_CHARS` | `5` / `6000` | размер контекста (legacy) |
 | `NOTEAI_REQUEST_TIMEOUT` | `120s` | таймаут запроса к модели |
 
 Локально используется Ollama (`qwen2.5:7b`), в продакшене — DeepSeek через
@@ -293,7 +306,8 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 2. создаёт системного пользователя `noteai`, каталоги `/opt/note-ai/{data,web}`
    и `/var/www/letsencrypt`;
 3. рендерит `/opt/note-ai/.env` из секретов `OPENAI_API_KEY`,
-   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*` (в git и логи не попадают);
+   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*`, `EMBEDDING_*`
+   (в git и логи не попадают);
 4. ставит systemd-юнит `note-ai`, сайт nginx и лимиты, удаляет дефолтный сайт;
 5. если сертификата Let's Encrypt ещё нет: рендерит HTTP-конфиг с ACME-локацией,
    выпускает сертификат `certbot certonly --webroot`, затем рендерит HTTPS-конфиг
@@ -310,8 +324,12 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 Автодеплой — workflow **`deploy`** (push в `main` или `workflow_dispatch`):
 вызывает переиспользуемый `build-release.yml` (Go-тесты, `npm ci`, сборка веба
 и статического бинаря `linux/amd64` в `note-ai-release.tgz`), затем запускает
-Ansible с тегом `release`: копирует архив, распаковывает в `/opt/note-ai`,
-выставляет владельца `noteai`, перезапускает `note-ai` и ждёт `/healthz`.
+Ansible с тегами `provision,release`: идемпотентно приводит VPS к плейбуку
+(включая актуальный `.env` из секретов и переменных), копирует архив,
+распаковывает в `/opt/note-ai`, выставляет владельца `noteai`, перезапускает
+`note-ai` и ждёт `/healthz` локально и по HTTPS. Изменение конфига или
+шаблонов применяется на каждом релизе; если всё уже совпадает, Ansible ничего
+не меняет.
 
 Секреты и переменные репозитория (Settings → Secrets and variables → Actions):
 
@@ -327,6 +345,8 @@ Ansible с тегом `release`: копирует архив, распаковы
 | Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
 | Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
 | Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
+| Variable | `EMBEDDING_BASE_URL` | необязательно; по умолчанию `LLM_BASE_URL` |
+| Variable | `EMBEDDING_MODEL` | необязательно; по умолчанию `opencode-go/qwen3-embedding-8b` |
 
 Ключ облачной модели и остальные переменные живут только в
 `/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).
@@ -352,7 +372,10 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
 ## Ограничения
 
 - Ассистент работает только с заметками и планами пользователя (через
-  инструменты), в интернет за фактами не ходит.
+  инструменты и RAG-фрагменты), в интернет за фактами не ходит. Если данных
+  в заметках не хватает, он сообщает об этом и задаёт уточняющий вопрос.
+- При недоступности сервиса эмбеддингов RAG-поиск возвращает ошибку
+  инструмента; заметка при этом сохраняется и будет проиндексирована позже.
 - Голосовой ввод планов в мобильном приложении использует системный
   распознаватель речи (на Android — сервис Google): без него остаётся
   микрофон клавиатуры. На вебе голосового ввода нет.

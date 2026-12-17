@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS pending_actions (
 	used       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_pending_actions_user ON pending_actions(user_id);
+CREATE TABLE IF NOT EXISTS note_chunks (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id     INTEGER NOT NULL,
+	note_id     INTEGER NOT NULL,
+	chunk_index INTEGER NOT NULL,
+	text        TEXT NOT NULL,
+	embedding   BLOB NOT NULL,
+	model       TEXT NOT NULL,
+	dim         INTEGER NOT NULL,
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_chunks_user_model ON note_chunks(user_id, model);
+CREATE INDEX IF NOT EXISTS idx_note_chunks_note ON note_chunks(note_id);
 `
 
 // Open opens (and initialises) the database at path.

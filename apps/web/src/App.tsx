@@ -240,6 +240,7 @@ export default function App() {
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
+    setQuestion("");
     setAnswer("");
     setAskError(null);
     setContext(null);

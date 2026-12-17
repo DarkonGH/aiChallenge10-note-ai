@@ -275,7 +275,8 @@ paths:
       summary: Ask the AI agent (server-sent events)
       description: |
         The model receives tools over the user's notes and plans
-        (`search_notes`, `get_note`, `list_plans`, `count`, `create_note`,
+        (`search_notes` — RAG over embedded note fragments, `get_note`,
+        `list_plans`, `count`, `create_note`,
         `update_note`, `delete_note`, `create_plan`, `update_plan`,
         `delete_plan`) and chooses which one to call and with what arguments.
         Read-only tools execute automatically on the server and their result

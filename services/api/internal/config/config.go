@@ -17,9 +17,15 @@ type Config struct {
 	LLMAPIKey       string
 	LLMModel        string
 	LLMExtraHeaders map[string]string
-	ContextNotes    int
-	ContextChars    int
-	RequestTimeout  time.Duration
+	// Embeddings drive RAG over notes. When unset they fall back to the LLM
+	// endpoint, key and gateway headers.
+	EmbeddingBaseURL      string
+	EmbeddingAPIKey       string
+	EmbeddingModel        string
+	EmbeddingExtraHeaders map[string]string
+	ContextNotes          int
+	ContextChars          int
+	RequestTimeout        time.Duration
 	// Registration controls POST /api/v1/auth/register: open, code or closed.
 	Registration string
 	// RegistrationCode is required when Registration is "code".
@@ -31,20 +37,36 @@ type Config struct {
 // Load reads the configuration from environment variables and applies defaults
 // that match a local Ollama instance.
 func Load() Config {
+	llmBase := trimSlash(env("LLM_BASE_URL", "http://127.0.0.1:11434/v1"))
+	llmKey := os.Getenv("OPENAI_API_KEY")
+	llmHeadersRaw := os.Getenv("LLM_EXTRA_HEADERS")
+	embedBase := trimSlash(env("EMBEDDING_BASE_URL", llmBase))
+	embedKey := os.Getenv("EMBEDDING_API_KEY")
+	if embedKey == "" {
+		embedKey = llmKey
+	}
+	embedHeadersRaw := os.Getenv("EMBEDDING_EXTRA_HEADERS")
+	if embedHeadersRaw == "" {
+		embedHeadersRaw = llmHeadersRaw
+	}
 	return Config{
-		Addr:             env("NOTEAI_ADDR", ":8080"),
-		DBPath:           env("NOTEAI_DB", "data/notes.db"),
-		APIToken:         os.Getenv("NOTEAI_API_TOKEN"),
-		LLMBaseURL:       trimSlash(env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")),
-		LLMAPIKey:        os.Getenv("OPENAI_API_KEY"),
-		LLMModel:         env("LLM_MODEL", "qwen2.5:7b"),
-		LLMExtraHeaders:  ParseHeaders(os.Getenv("LLM_EXTRA_HEADERS")),
-		ContextNotes:     envInt("NOTEAI_CONTEXT_NOTES", 5),
-		ContextChars:     envInt("NOTEAI_CONTEXT_CHARS", 6000),
-		RequestTimeout:   envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
-		Registration:     normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
-		RegistrationCode: os.Getenv("NOTEAI_REGISTRATION_CODE"),
-		DefaultTimezone:  env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
+		Addr:                  env("NOTEAI_ADDR", ":8080"),
+		DBPath:                env("NOTEAI_DB", "data/notes.db"),
+		APIToken:              os.Getenv("NOTEAI_API_TOKEN"),
+		LLMBaseURL:            llmBase,
+		LLMAPIKey:             llmKey,
+		LLMModel:              env("LLM_MODEL", "qwen2.5:7b"),
+		LLMExtraHeaders:       ParseHeaders(llmHeadersRaw),
+		EmbeddingBaseURL:      embedBase,
+		EmbeddingAPIKey:       embedKey,
+		EmbeddingModel:        env("EMBEDDING_MODEL", "bge-m3"),
+		EmbeddingExtraHeaders: ParseHeaders(embedHeadersRaw),
+		ContextNotes:          envInt("NOTEAI_CONTEXT_NOTES", 5),
+		ContextChars:          envInt("NOTEAI_CONTEXT_CHARS", 6000),
+		RequestTimeout:        envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+		Registration:          normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
+		RegistrationCode:      os.Getenv("NOTEAI_REGISTRATION_CODE"),
+		DefaultTimezone:       env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
 	}
 }
 
