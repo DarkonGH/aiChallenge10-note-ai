@@ -306,7 +306,8 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 2. создаёт системного пользователя `noteai`, каталоги `/opt/note-ai/{data,web}`
    и `/var/www/letsencrypt`;
 3. рендерит `/opt/note-ai/.env` из секретов `OPENAI_API_KEY`,
-   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*` (в git и логи не попадают);
+   `NOTEAI_REGISTRATION_CODE` и переменных `LLM_*`, `EMBEDDING_*`
+   (в git и логи не попадают);
 4. ставит systemd-юнит `note-ai`, сайт nginx и лимиты, удаляет дефолтный сайт;
 5. если сертификата Let's Encrypt ещё нет: рендерит HTTP-конфиг с ACME-локацией,
    выпускает сертификат `certbot certonly --webroot`, затем рендерит HTTPS-конфиг
@@ -323,8 +324,12 @@ VPS: `87.247.142.229` (Ubuntu 26.04, 1 vCPU / 1 GB RAM + swap), публичны
 Автодеплой — workflow **`deploy`** (push в `main` или `workflow_dispatch`):
 вызывает переиспользуемый `build-release.yml` (Go-тесты, `npm ci`, сборка веба
 и статического бинаря `linux/amd64` в `note-ai-release.tgz`), затем запускает
-Ansible с тегом `release`: копирует архив, распаковывает в `/opt/note-ai`,
-выставляет владельца `noteai`, перезапускает `note-ai` и ждёт `/healthz`.
+Ansible с тегами `provision,release`: идемпотентно приводит VPS к плейбуку
+(включая актуальный `.env` из секретов и переменных), копирует архив,
+распаковывает в `/opt/note-ai`, выставляет владельца `noteai`, перезапускает
+`note-ai` и ждёт `/healthz` локально и по HTTPS. Изменение конфига или
+шаблонов применяется на каждом релизе; если всё уже совпадает, Ansible ничего
+не меняет.
 
 Секреты и переменные репозитория (Settings → Secrets and variables → Actions):
 
@@ -340,6 +345,8 @@ Ansible с тегом `release`: копирует архив, распаковы
 | Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
 | Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
 | Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
+| Variable | `EMBEDDING_BASE_URL` | необязательно; по умолчанию `LLM_BASE_URL` |
+| Variable | `EMBEDDING_MODEL` | необязательно; по умолчанию `opencode-go/qwen3-embedding-8b` |
 
 Ключ облачной модели и остальные переменные живут только в
 `/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).

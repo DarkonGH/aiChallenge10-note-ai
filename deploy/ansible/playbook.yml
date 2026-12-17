@@ -124,6 +124,7 @@
         group: noteai
         mode: "0600"
       no_log: true
+      notify: Restart note-ai
       tags: [provision]
 
     - name: Render systemd unit

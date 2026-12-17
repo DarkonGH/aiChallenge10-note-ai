@@ -107,16 +107,21 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   скриптов провижининга нет.
   - `build-release.yml` (reusable): Go-тесты, `npm ci`,
     `deploy/build-release.sh note-ai-release.tgz`, artifact `release`.
-  - `deploy.yml` (push в `main` / `workflow_dispatch`): `--tags release` —
-    копирует архив, распаковывает в `/opt/note-ai`, перезапускает `note-ai`,
-    проверяет `/healthz` локально и по HTTPS.
-  - `provision.yml` (`workflow_dispatch`, input `domain`): `--tags provision,release` —
-    пакеты nginx/certbot, пользователь `noteai`, каталоги, `.env` из секретов,
-    systemd-юнит, nginx + TLS (двухфазный certbot webroot), первый релиз.
+  - `deploy.yml` (push в `main` / `workflow_dispatch`): `--tags provision,release`
+    с полным набором секретов и переменных — идемпотентно применяет конфиг
+    (`/opt/note-ai/.env`, systemd, nginx), затем копирует архив, распаковывает
+    в `/opt/note-ai`, перезапускает `note-ai`, проверяет `/healthz` локально
+    и по HTTPS.
+  - `provision.yml` (`workflow_dispatch`, input `domain`): тот же
+    `--tags provision,release` — для первого подъёма или пересоздания VPS
+    (пакеты nginx/certbot, пользователь `noteai`, каталоги, systemd-юнит,
+    nginx + TLS через двухфазный certbot webroot).
   - Секреты: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `OPENAI_API_KEY`,
     `NOTEAI_REGISTRATION_CODE`, `EXPO_TOKEN`, `NOTEAI_DOMAIN` (домен для
     nginx/certbot; входной параметр `domain` в `provision` его переопределяет);
-    переменные: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EXTRA_HEADERS`.
+    переменные: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EXTRA_HEADERS`,
+    `EMBEDDING_BASE_URL` (по умолчанию `LLM_BASE_URL`), `EMBEDDING_MODEL`
+    (по умолчанию `opencode-go/qwen3-embedding-8b`).
   - Домен в workflow и плейбуке не хардкодится: плейбук падает на assert,
     если `domain`/`NOTEAI_DOMAIN` пустой.
   - Секреты читаются `lookup('env', ...)` на раннере и пишутся только в
