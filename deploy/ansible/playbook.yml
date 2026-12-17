@@ -213,6 +213,7 @@
 
     - name: Reload nginx before ACME challenge
       ansible.builtin.meta: flush_handlers
+      tags: [always]
 
     - name: Issue Let's Encrypt certificate
       ansible.builtin.command:
@@ -479,6 +480,7 @@
 
     - name: Apply monitoring configuration changes
       ansible.builtin.meta: flush_handlers
+      tags: [always]
 
     - name: Wait for VictoriaMetrics health
       ansible.builtin.uri:
@@ -521,6 +523,14 @@
       delay: 2
       delegate_to: localhost
       become: false
+      tags: [provision]
+
+    - name: Verify public Grafana health payload
+      ansible.builtin.assert:
+        that:
+          - noteai_public_grafana.json is defined
+          - noteai_public_grafana.json.database | default('') == 'ok'
+        fail_msg: "Публичный /grafana/api/health вернул не JSON Grafana (проверьте reload nginx)"
       tags: [provision]
 
     - name: Verify /metrics is not exposed publicly
