@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
+import {
+  ApiError,
+  NoteAiClient,
+  isReadOnlyTool,
+  type AgentToolResult,
+  type AskEvent,
+  type Note,
+  type User,
+} from "@noteai/client-ts";
 import { NotesPanel, type Draft } from "./components/NotesPanel";
 import { AskPanel, type AgentStep, type PendingConfirm } from "./components/AskPanel";
 import { PlansPanel } from "./components/PlansPanel";
@@ -46,6 +54,7 @@ export default function App() {
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [toolResults, setToolResults] = useState<AgentToolResult[]>([]);
   const [pending, setPending] = useState<PendingConfirm | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -124,6 +133,7 @@ export default function App() {
     setAnswer("");
     setContext(null);
     setSteps([]);
+    setToolResults([]);
     setPending(null);
     setTab("notes");
     setAuthNotice(notice ?? null);
@@ -215,6 +225,13 @@ export default function App() {
           return [...next, { id: event.id, name: event.name, status: event.ok ? "done" : "error" }];
         });
         setPending((current) => (current && current.callId === event.id ? null : current));
+        if (isReadOnlyTool(event.name)) {
+          setToolResults((prev) =>
+            prev.some((item) => item.id === event.id)
+              ? prev
+              : [...prev, { id: event.id, name: event.name, ok: event.ok, result: event.result }],
+          );
+        }
         break;
       case "confirm_required":
         setPending({
@@ -245,6 +262,7 @@ export default function App() {
     setAskError(null);
     setContext(null);
     setSteps([]);
+    setToolResults([]);
     setPending(null);
     setStreaming(true);
     const controller = new AbortController();
@@ -356,6 +374,7 @@ export default function App() {
             error={askError}
             notesCount={notes.length}
             steps={steps}
+            toolResults={toolResults}
             pending={pending}
             onAsk={ask}
             onStop={stopStream}

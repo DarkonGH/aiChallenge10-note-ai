@@ -1,0 +1,17 @@
+Before approve (GET /api/v1/plans): only [(9, "Поезд в Казань", "2026-12-20T04:40:00Z")] — pending plan NOT created yet.
+
+POST /api/v1/ask/confirm {"action_id":"deb72270bd0545df57ebb863e557ee73","approve":true} -> 200 text/event-stream
+
+event: tool_result
+data: {"id":"call_1c5e43aacb0b4079abbcde27","name":"create_plan","ok":true,"result":{"id":10,"title":"Уточнить поздний заезд","due_at":"2026-12-18T17:00:00Z","done":false,"created_at":"2026-12-17T11:01:56.205505478Z","updated_at":"2026-12-17T11:01:56.205505478Z"}}
+
+event: delta
+data: {"text":"Нашёл заметку «Пое"}
+
+event: delta
+data: {"text":"здка в Казань: отель» (id 8): гостиница «Волга» на улице Баумана, заезд 20 декабря после 14:00, номер брони не записан — его нужно уточнить у администратора, заявлен поздний заезд до 23:00.\n\nПлан «Уточнить поздний заезд» создан на 18 декабря, 20:00 (id 10)."}
+
+event: done
+data: {"chars":275,"elapsed_ms":1972,"notes":6,"plans":2}
+
+After approve (GET /api/v1/plans): [(10, "Уточнить поздний заезд", "2026-12-18T17:00:00Z"), (9, "Поезд в Казань", "2026-12-20T04:40:00Z")]

@@ -7,7 +7,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -16,11 +15,20 @@ import {
   View,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ApiError, NoteAiClient, type AskEvent, type Note, type User } from "@noteai/client-ts";
+import {
+  ApiError,
+  NoteAiClient,
+  isReadOnlyTool,
+  type AgentToolResult,
+  type AskEvent,
+  type Note,
+  type User,
+} from "@noteai/client-ts";
 import { styles, colors } from "./src/styles";
 import { describe, formatDate, isAbort } from "./src/format";
 import { AuthView } from "./src/AuthView";
 import { PlansTab } from "./src/PlansTab";
+import { ToolResults } from "./src/ToolResults";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
@@ -97,6 +105,7 @@ function AppInner() {
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [toolResults, setToolResults] = useState<AgentToolResult[]>([]);
   const [pending, setPending] = useState<PendingConfirm | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -185,6 +194,7 @@ function AppInner() {
     setAnswer("");
     setContext(null);
     setSteps([]);
+    setToolResults([]);
     setPending(null);
     setTab("notes");
     setNotice(message ?? null);
@@ -271,6 +281,13 @@ function AppInner() {
           return [...next, { id: event.id, name: event.name, status: event.ok ? "done" : "error" }];
         });
         setPending((current) => (current && current.callId === event.id ? null : current));
+        if (isReadOnlyTool(event.name)) {
+          setToolResults((prev) =>
+            prev.some((item) => item.id === event.id)
+              ? prev
+              : [...prev, { id: event.id, name: event.name, ok: event.ok, result: event.result }],
+          );
+        }
         break;
       case "confirm_required":
         setPending({
@@ -301,6 +318,7 @@ function AppInner() {
     setAskError(null);
     setContext(null);
     setSteps([]);
+    setToolResults([]);
     setPending(null);
     setStreaming(true);
     const controller = new AbortController();
@@ -439,10 +457,7 @@ function AppInner() {
       {tab === "plans" && <PlansTab client={client} />}
 
       {tab === "ask" && (
-        <KeyboardAvoidingView
-          style={styles.flex}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-        >
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
           <View style={styles.contextRow}>
             <Text style={styles.contextText}>
               {context
@@ -477,13 +492,16 @@ function AppInner() {
                 ))}
               </View>
             )}
+            <ToolResults results={toolResults} />
             {answer ? (
               <Text style={styles.answer}>{answer}</Text>
             ) : (
               <Text style={styles.hint}>
                 {streaming
                   ? "Думаю…"
-                  : "Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное."}
+                  : pending
+                    ? "Подтверди действие в карточке ниже, и ассистент продолжит."
+                    : "Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное."}
               </Text>
             )}
             {askError && <Text style={styles.error}>{askError}</Text>}
@@ -543,6 +561,7 @@ function AppInner() {
       )}
 
       <Modal visible={editorOpen} animationType="slide" transparent onRequestClose={() => setEditorOpen(false)}>
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <View style={styles.modalBackdrop}>
           <View style={[styles.modal, { paddingBottom: insets.bottom + 16 }]}>
             <Text style={styles.modalTitle}>{editing ? "Заметка" : "Новая заметка"}</Text>
@@ -587,6 +606,7 @@ function AppInner() {
             </View>
           </View>
         </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

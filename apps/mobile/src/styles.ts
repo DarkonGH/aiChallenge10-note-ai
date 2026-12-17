@@ -244,6 +244,37 @@ export const styles = StyleSheet.create({
   smallDanger: { borderColor: "rgba(255,107,107,0.4)" },
   smallDangerText: { color: colors.danger, fontSize: 12 },
 
+  // Tool results before the final answer
+  toolResults: { gap: 8, marginBottom: 10 },
+  toolCard: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    padding: 10,
+    gap: 6,
+  },
+  toolCardError: {
+    borderColor: "rgba(255,107,107,0.4)",
+    backgroundColor: "rgba(255,107,107,0.08)",
+  },
+  toolHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  toolKicker: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  toolCount: { color: colors.ok, fontSize: 11, fontWeight: "600" },
+  toolCountValue: { color: colors.text, fontSize: 20, fontWeight: "700" },
+  toolNote: { gap: 3, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border },
+  toolNoteTitle: { color: colors.text, fontSize: 15, fontWeight: "600", lineHeight: 20 },
+  toolNoteTags: { color: colors.accent, fontSize: 11, lineHeight: 16 },
+  toolNoteSnippet: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  toolEmpty: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  toolErrorText: { color: "#ffb3b3", fontSize: 13, lineHeight: 19 },
+
   // Agent steps and confirmation
   agentSteps: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 },
   agentStep: {
