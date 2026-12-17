@@ -47,6 +47,15 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "APK version: $VERSION"
 
+      - name: Check tag matches app version
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        run: |
+          expected="mobile-v${{ steps.version.outputs.version }}"
+          if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match apps/mobile/app.json version (${expected})"
+            exit 1
+          fi
+
       - name: Build APK (EAS local)
         working-directory: apps/mobile
         env:
