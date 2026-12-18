@@ -1,10 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
-  parseCountResult,
-  parseNoteResult,
-  parsePlansResult,
-  parseSearchNotesResult,
-  parseToolError,
+  aggregateToolResults,
+  groupAgentSteps,
   type AgentToolResult,
 } from "@noteai/client-ts";
 
@@ -62,12 +59,13 @@ export function AskPanel(props: Props) {
 
       {steps.length > 0 && (
         <ul className="agent-steps">
-          {steps.map((step) => (
-            <li key={step.id} className={`agent-step agent-step-${step.status}`}>
+          {groupAgentSteps(steps).map((step) => (
+            <li key={step.name} className={`agent-step agent-step-${step.status}`}>
               <span className="agent-step-icon">
                 {step.status === "running" ? "…" : step.status === "done" ? "✓" : "!"}
               </span>
               {toolLabel(step.name)}
+              {step.count > 1 ? ` ×${step.count}` : ""}
             </li>
           ))}
         </ul>
@@ -179,72 +177,40 @@ function toolLabel(name: string): string {
 
 
 function ToolResults({ results }: { results: AgentToolResult[] }) {
-  if (results.length === 0) return null;
+  const data = aggregateToolResults(results);
+  if (data.notes.length === 0 && data.planCalls === 0 && data.counts.length === 0 && data.errors.length === 0) {
+    return null;
+  }
   return (
     <div className="tool-results">
-      {results.map((item) => (
-        <ToolResult key={item.id} item={item} />
-      ))}
-    </div>
-  );
-}
-
-function ToolResult({ item }: { item: AgentToolResult }) {
-  if (!item.ok) {
-    const error = parseToolError(item.result);
-    return (
-      <div className="tool-result-card tool-result-error">
-        Не удалось выполнить «{toolLabel(item.name).toLowerCase()}»: {error || "неизвестная ошибка"}
-      </div>
-    );
-  }
-
-  switch (item.name) {
-    case "search_notes": {
-      const data = parseSearchNotesResult(item.result);
-      if (data.notes.length === 0) {
-        return <div className="tool-result-card tool-result-empty">По запросу ничего не найдено.</div>;
-      }
-      return (
+      {data.notes.length > 0 ? (
         <div className="tool-result-card">
           <div className="tool-result-head">
-            <span className="tool-result-kicker">Найденные заметки</span>
-            <span className="pill pill-muted">{data.count}</span>
+            <span className="tool-result-kicker">Заметки в контексте</span>
+            <span className="pill pill-muted">
+              {data.notes.length}
+              {data.readCount > 0 ? ` · прочитано ${data.readCount}` : ""}
+            </span>
           </div>
           {data.notes.map((note) => (
             <div className="tool-note" key={note.noteId}>
               <div className="tool-note-title">{note.title}</div>
               {note.tags && <div className="tool-note-tags">{note.tags}</div>}
-              {note.snippet && <div className="tool-note-snippet">{clip(note.snippet, 420)}</div>}
+              {note.snippet && (
+                <div className="tool-note-snippet">{clip(note.snippet, note.read ? 900 : 420)}</div>
+              )}
             </div>
           ))}
         </div>
-      );
-    }
-    case "get_note": {
-      const note = parseNoteResult(item.result);
-      if (!note) return null;
-      return (
-        <div className="tool-result-card">
-          <div className="tool-result-head">
-            <span className="tool-result-kicker">Заметка</span>
-            <span className="pill pill-muted">#{note.id}</span>
-          </div>
-          <div className="tool-note">
-            <div className="tool-note-title">{note.title || "Без названия"}</div>
-            {note.tags && <div className="tool-note-tags">{note.tags}</div>}
-            {note.body && <div className="tool-note-snippet">{clip(note.body, 900)}</div>}
-          </div>
-        </div>
-      );
-    }
-    case "list_plans": {
-      const data = parsePlansResult(item.result);
-      return (
+      ) : (
+        data.searched && <div className="tool-result-card tool-result-empty">По запросу ничего не найдено.</div>
+      )}
+
+      {data.planCalls > 0 && (
         <div className="tool-result-card">
           <div className="tool-result-head">
             <span className="tool-result-kicker">Планы</span>
-            <span className="pill pill-muted">{data.count}</span>
+            <span className="pill pill-muted">{data.planCount}</span>
           </div>
           {data.plans.length === 0 ? (
             <div className="tool-result-empty">Планов нет.</div>
@@ -260,23 +226,24 @@ function ToolResult({ item }: { item: AgentToolResult }) {
             ))
           )}
         </div>
-      );
-    }
-    case "count": {
-      const count = parseCountResult(item.result);
-      if (count === null) return null;
-      return (
+      )}
+
+      {data.counts.length > 0 && (
         <div className="tool-result-card">
           <div className="tool-result-head">
             <span className="tool-result-kicker">Подсчёт</span>
           </div>
-          <div className="tool-result-count">{count}</div>
+          <div className="tool-result-count">{data.counts.join(" · ")}</div>
         </div>
-      );
-    }
-    default:
-      return null;
-  }
+      )}
+
+      {data.errors.map((item) => (
+        <div className="tool-result-card tool-result-error" key={item.id}>
+          Не удалось выполнить «{toolLabel(item.name).toLowerCase()}»: {item.message}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function clip(value: string, max: number): string {
