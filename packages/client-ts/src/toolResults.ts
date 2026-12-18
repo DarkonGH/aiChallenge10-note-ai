@@ -127,6 +127,157 @@ export function parseCountResult(raw: unknown): number | null {
   return finiteNumber(raw.count);
 }
 
+export interface AggregatedToolNote {
+  noteId: number;
+  title: string;
+  tags: string;
+  snippet: string;
+  score: number;
+  read: boolean;
+}
+
+export interface AggregatedToolError {
+  id: string;
+  name: string;
+  message: string;
+}
+
+export interface ToolResultsSummary {
+  notes: AggregatedToolNote[];
+  readCount: number;
+  searched: boolean;
+  plans: Plan[];
+  planCount: number;
+  planCalls: number;
+  counts: number[];
+  errors: AggregatedToolError[];
+}
+
+/** Collapses repeated read-only tool calls into one compact view for the answer. */
+export function aggregateToolResults(results: AgentToolResult[]): ToolResultsSummary {
+  const notes = new Map<number, AggregatedToolNote>();
+  const plans = new Map<number, Plan>();
+  const counts: number[] = [];
+  const errors: AggregatedToolError[] = [];
+  const seenErrors = new Set<string>();
+  let searched = false;
+  let planCount = 0;
+  let planCalls = 0;
+
+  for (const item of results) {
+    if (!item.ok) {
+      const message = parseToolError(item.result) || "неизвестная ошибка";
+      const key = `${item.name}:${message}`;
+      if (!seenErrors.has(key)) {
+        seenErrors.add(key);
+        errors.push({ id: item.id, name: item.name, message });
+      }
+      continue;
+    }
+
+    switch (item.name) {
+      case "search_notes": {
+        searched = true;
+        const data = parseSearchNotesResult(item.result);
+        for (const match of data.notes) {
+          const existing = notes.get(match.noteId);
+          if (!existing) {
+            notes.set(match.noteId, {
+              noteId: match.noteId,
+              title: match.title,
+              tags: match.tags,
+              snippet: match.snippet,
+              score: match.score,
+              read: false,
+            });
+            continue;
+          }
+          if (match.title && !match.title.startsWith("Заметка #")) existing.title = match.title;
+          if (match.tags) existing.tags = match.tags;
+          if (!existing.read && match.snippet) existing.snippet = match.snippet;
+          existing.score = Math.max(existing.score, match.score);
+        }
+        break;
+      }
+      case "get_note": {
+        const note = parseNoteResult(item.result);
+        if (!note) break;
+        const existing = notes.get(note.id);
+        const title = note.title || existing?.title || "Без названия";
+        const tags = note.tags || existing?.tags || "";
+        const snippet = note.body || existing?.snippet || "";
+        if (existing) {
+          existing.title = title;
+          existing.tags = tags;
+          existing.snippet = snippet;
+          existing.read = true;
+        } else {
+          notes.set(note.id, {
+            noteId: note.id,
+            title,
+            tags,
+            snippet,
+            score: 0,
+            read: true,
+          });
+        }
+        break;
+      }
+      case "list_plans": {
+        planCalls += 1;
+        const data = parsePlansResult(item.result);
+        planCount = data.count || data.plans.length;
+        for (const plan of data.plans) plans.set(plan.id, plan);
+        break;
+      }
+      case "count": {
+        const count = parseCountResult(item.result);
+        if (count !== null && !counts.includes(count)) counts.push(count);
+        break;
+      }
+    }
+  }
+
+  const noteList = [...notes.values()];
+  return {
+    notes: noteList,
+    readCount: noteList.filter((note) => note.read).length,
+    searched,
+    plans: [...plans.values()],
+    planCount,
+    planCalls,
+    counts,
+    errors,
+  };
+}
+
+export interface AgentStepLike {
+  name: string;
+  status: "running" | "done" | "error";
+}
+
+export interface GroupedAgentStep {
+  name: string;
+  status: "running" | "done" | "error";
+  count: number;
+}
+
+/** Groups repeated tool steps (e.g. two searches) into single pills with a counter. */
+export function groupAgentSteps(steps: AgentStepLike[]): GroupedAgentStep[] {
+  const groups = new Map<string, GroupedAgentStep>();
+  for (const step of steps) {
+    const existing = groups.get(step.name);
+    if (!existing) {
+      groups.set(step.name, { name: step.name, status: step.status, count: 1 });
+      continue;
+    }
+    existing.count += 1;
+    if (step.status === "running") existing.status = "running";
+    else if (step.status === "error" && existing.status !== "running") existing.status = "error";
+  }
+  return [...groups.values()];
+}
+
 /** Extracts a human-readable error from a failed tool result. */
 export function parseToolError(raw: unknown): string {
   if (typeof raw === "string") return raw;

@@ -1,90 +1,50 @@
 import { Text, View } from "react-native";
 import {
-  parseCountResult,
-  parseNoteResult,
-  parsePlansResult,
-  parseSearchNotesResult,
-  parseToolError,
+  aggregateToolResults,
   type AgentToolResult,
 } from "@noteai/client-ts";
 import { formatDate } from "./format";
 import { styles } from "./styles";
 
 export function ToolResults({ results }: { results: AgentToolResult[] }) {
-  if (results.length === 0) return null;
+  const data = aggregateToolResults(results);
+  if (data.notes.length === 0 && data.planCalls === 0 && data.counts.length === 0 && data.errors.length === 0) {
+    return null;
+  }
   return (
     <View style={styles.toolResults}>
-      {results.map((item) => (
-        <ToolResult key={item.id} item={item} />
-      ))}
-    </View>
-  );
-}
-
-function ToolResult({ item }: { item: AgentToolResult }) {
-  if (!item.ok) {
-    const error = parseToolError(item.result);
-    return (
-      <View style={[styles.toolCard, styles.toolCardError]}>
-        <Text style={styles.toolErrorText}>
-          Не удалось выполнить «{toolLabel(item.name).toLowerCase()}»: {error || "неизвестная ошибка"}
-        </Text>
-      </View>
-    );
-  }
-
-  switch (item.name) {
-    case "search_notes": {
-      const data = parseSearchNotesResult(item.result);
-      if (data.notes.length === 0) {
-        return (
-          <View style={styles.toolCard}>
-            <Text style={styles.toolEmpty}>По запросу ничего не найдено.</Text>
-          </View>
-        );
-      }
-      return (
+      {data.notes.length > 0 ? (
         <View style={styles.toolCard}>
           <View style={styles.toolHead}>
-            <Text style={styles.toolKicker}>Найденные заметки</Text>
-            <Text style={styles.toolCount}>{data.count}</Text>
+            <Text style={styles.toolKicker}>Заметки в контексте</Text>
+            <Text style={styles.toolCount}>
+              {data.notes.length}
+              {data.readCount > 0 ? ` · прочитано ${data.readCount}` : ""}
+            </Text>
           </View>
           {data.notes.map((note) => (
             <View style={styles.toolNote} key={note.noteId}>
               <Text style={styles.toolNoteTitle}>{note.title}</Text>
               {note.tags ? <Text style={styles.toolNoteTags}>{note.tags}</Text> : null}
               {note.snippet ? (
-                <Text style={styles.toolNoteSnippet}>{clip(note.snippet, 420)}</Text>
+                <Text style={styles.toolNoteSnippet}>
+                  {clip(note.snippet, note.read ? 900 : 420)}
+                </Text>
               ) : null}
             </View>
           ))}
         </View>
-      );
-    }
-    case "get_note": {
-      const note = parseNoteResult(item.result);
-      if (!note) return null;
-      return (
+      ) : data.searched ? (
         <View style={styles.toolCard}>
-          <View style={styles.toolHead}>
-            <Text style={styles.toolKicker}>Заметка</Text>
-            <Text style={styles.toolCount}>#{note.id}</Text>
-          </View>
-          <View style={styles.toolNote}>
-            <Text style={styles.toolNoteTitle}>{note.title || "Без названия"}</Text>
-            {note.tags ? <Text style={styles.toolNoteTags}>{note.tags}</Text> : null}
-            {note.body ? <Text style={styles.toolNoteSnippet}>{clip(note.body, 900)}</Text> : null}
-          </View>
+          <Text style={styles.toolEmpty}>По запросу ничего не найдено.</Text>
         </View>
-      );
-    }
-    case "list_plans": {
-      const data = parsePlansResult(item.result);
-      return (
+      ) : null}
+
+      {data.planCalls > 0 ? (
         <View style={styles.toolCard}>
           <View style={styles.toolHead}>
             <Text style={styles.toolKicker}>Планы</Text>
-            <Text style={styles.toolCount}>{data.count}</Text>
+            <Text style={styles.toolCount}>{data.planCount}</Text>
           </View>
           {data.plans.length === 0 ? (
             <Text style={styles.toolEmpty}>Планов нет.</Text>
@@ -100,21 +60,24 @@ function ToolResult({ item }: { item: AgentToolResult }) {
             ))
           )}
         </View>
-      );
-    }
-    case "count": {
-      const count = parseCountResult(item.result);
-      if (count === null) return null;
-      return (
+      ) : null}
+
+      {data.counts.length > 0 ? (
         <View style={styles.toolCard}>
           <Text style={styles.toolKicker}>Подсчёт</Text>
-          <Text style={styles.toolCountValue}>{count}</Text>
+          <Text style={styles.toolCountValue}>{data.counts.join(" · ")}</Text>
         </View>
-      );
-    }
-    default:
-      return null;
-  }
+      ) : null}
+
+      {data.errors.map((item) => (
+        <View style={[styles.toolCard, styles.toolCardError]} key={item.id}>
+          <Text style={styles.toolErrorText}>
+            Не удалось выполнить «{toolLabel(item.name).toLowerCase()}»: {item.message}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
 }
 
 function clip(value: string, max: number): string {

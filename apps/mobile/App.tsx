@@ -18,6 +18,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 import {
   ApiError,
   NoteAiClient,
+  groupAgentSteps,
   isReadOnlyTool,
   type AgentToolResult,
   type AskEvent,
@@ -476,9 +477,9 @@ function AppInner() {
           >
             {steps.length > 0 && (
               <View style={styles.agentSteps}>
-                {steps.map((step) => (
+                {groupAgentSteps(steps).map((step) => (
                   <View
-                    key={step.id}
+                    key={step.name}
                     style={[
                       styles.agentStep,
                       step.status === "done" && styles.agentStepDone,
@@ -486,7 +487,9 @@ function AppInner() {
                     ]}
                   >
                     <Text style={styles.agentStepText}>
-                      {step.status === "running" ? "…" : step.status === "done" ? "✓" : "!"} {toolLabel(step.name)}
+                      {step.status === "running" ? "…" : step.status === "done" ? "✓" : "!"}{" "}
+                      {toolLabel(step.name)}
+                      {step.count > 1 ? ` ×${step.count}` : ""}
                     </Text>
                   </View>
                 ))}
