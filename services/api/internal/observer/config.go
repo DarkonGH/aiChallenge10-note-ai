@@ -12,6 +12,7 @@ import (
 type Config struct {
 	APIURL             string
 	HealthURL          string
+	NginxURL           string
 	Token              string
 	DBPath             string
 	VKAPIToken         string
@@ -37,6 +38,7 @@ func LoadConfig() Config {
 	return Config{
 		APIURL:             apiURL,
 		HealthURL:          envString("OBSERVER_HEALTH_URL", strings.TrimRight(apiURL, "/")+"/healthz"),
+		NginxURL:           envString("OBSERVER_NGINX_URL", ""),
 		Token:              os.Getenv("OBSERVER_TOKEN"),
 		DBPath:             envString("OBSERVER_DB", "observer.db"),
 		VKAPIToken:         os.Getenv("VK_GROUP_TOKEN"),

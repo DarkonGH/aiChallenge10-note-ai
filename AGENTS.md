@@ -113,6 +113,10 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   note-ai напрямую через `OBSERVER_HEALTH_URL` (не через monitor API), шлёт
   VK-алерт при падении и сообщение о восстановлении, а в простое не вызывает
   LLM/инструменты; состояние `service_down_since` хранится в `observer.db`.
+  Так же независимо проверяется nginx по `OBSERVER_NGINX_URL` (пусто —
+  проверка выключена): алерты/восстановление с состоянием `nginx_down_since`
+  и детерминированная сводка без LLM. В Grafana есть панель доступности
+  systemd-юнитов `note-ai.service`/`nginx.service` (`node_systemd_unit_state`).
 
 ## Особенности окружения
 

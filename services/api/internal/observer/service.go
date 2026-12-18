@@ -120,31 +120,9 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 }
 
 func (s *Service) checkAlerts(ctx context.Context, now time.Time, settings Settings) {
-	downSinceRaw, _ := s.store.State("service_down_since", "")
-	if err := s.probeHealth(ctx); err != nil {
-		if downSinceRaw == "" {
-			if setErr := s.store.SetState("service_down_since", strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
-				s.log.Warn("save service down state", "err", setErr)
-			}
-			s.log.Warn("service health check failed; sending outage alert", "err", err)
-			s.sendText(ctx, s.adminID, s.outageSummary(now, err))
-		}
+	s.checkNginxHealth(ctx, now)
+	if !s.checkAppHealth(ctx, now) {
 		return
-	}
-	if downSinceRaw != "" {
-		sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
-		since := time.UnixMilli(sinceMS).UTC()
-		duration := now.Sub(since)
-		if duration < 0 {
-			duration = 0
-		}
-		text := fmt.Sprintf("✅ Note AI снова доступен\nHealth-check %s снова отвечает 200. Недоступность длилась %s (с %s).",
-			s.healthURL(), formatDurationShort(duration), formatLocal(since, s.loc))
-		s.sendText(ctx, s.adminID, text)
-		if err := s.store.SetState("service_down_since", ""); err != nil {
-			s.log.Warn("clear service down state", "err", err)
-		}
-		s.log.Info("service health restored", "down_since", since.Format(time.RFC3339))
 	}
 	overview, err := s.monitor.Overview(ctx, now.Add(-s.cfg.AlertWindow), now)
 	if err != nil {
@@ -209,8 +187,9 @@ func (s *Service) handleMessage(ctx context.Context, msg VKMessage) {
 		s.sendText(ctx, msg.PeerID, reply)
 		return
 	}
-	if err := s.probeHealth(ctx); err != nil {
-		s.sendText(ctx, msg.PeerID, s.outageSummary(now, err))
+	summary, healthy := s.statusSummary(ctx, now)
+	if !healthy {
+		s.sendText(ctx, msg.PeerID, summary)
 		return
 	}
 	answer, err := s.agent.Run(ctx, fmt.Sprintf(`Вопрос администратора о состоянии сервиса Note AI: %s
@@ -353,8 +332,8 @@ func formatLocal(t time.Time, loc *time.Location) string {
 
 func (s *Service) buildReport(ctx context.Context, from, to, now time.Time) string {
 	header := fmt.Sprintf("📊 Сводка Note AI за %s — %s", from.In(s.loc).Format("02.01 15:04"), to.In(s.loc).Format("02.01 15:04 MST"))
-	if err := s.probeHealth(ctx); err != nil {
-		return header + "\n" + s.outageSummary(now, err)
+	if summary, healthy := s.statusSummary(ctx, now); !healthy {
+		return header + "\n" + summary
 	}
 	prompt := fmt.Sprintf(`Сформируй сводку состояния сервиса Note AI за период с %s по %s (RFC3339).
 Обязательно используй инструменты API мониторинга с этим периодом.
@@ -372,6 +351,116 @@ func (s *Service) buildReport(ctx context.Context, from, to, now time.Time) stri
 	return header + "\n" + s.fallbackSummary(ctx, from, to)
 }
 
+func (s *Service) checkAppHealth(ctx context.Context, now time.Time) bool {
+	downSinceRaw, _ := s.store.State("service_down_since", "")
+	if err := s.probeHealth(ctx); err != nil {
+		if downSinceRaw == "" {
+			if setErr := s.store.SetState("service_down_since", strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
+				s.log.Warn("save service down state", "err", setErr)
+			}
+			s.log.Warn("service health check failed; sending outage alert", "err", err)
+			s.sendText(ctx, s.adminID, s.outageSummary(now, err))
+		}
+		return false
+	}
+	if downSinceRaw != "" {
+		sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
+		since := time.UnixMilli(sinceMS).UTC()
+		duration := now.Sub(since)
+		if duration < 0 {
+			duration = 0
+		}
+		text := fmt.Sprintf("✅ Note AI снова доступен\nHealth-check %s снова отвечает 200. Недоступность длилась %s (с %s).",
+			s.healthURL(), formatDurationShort(duration), formatLocal(since, s.loc))
+		s.sendText(ctx, s.adminID, text)
+		if err := s.store.SetState("service_down_since", ""); err != nil {
+			s.log.Warn("clear service down state", "err", err)
+		}
+		s.log.Info("service health restored", "down_since", since.Format(time.RFC3339))
+	}
+	return true
+}
+
+func (s *Service) nginxEnabled() bool {
+	return strings.TrimSpace(s.cfg.NginxURL) != ""
+}
+
+func (s *Service) nginxURL() string {
+	return strings.TrimSpace(s.cfg.NginxURL)
+}
+
+func (s *Service) checkNginxHealth(ctx context.Context, now time.Time) bool {
+	if !s.nginxEnabled() {
+		return true
+	}
+	downSinceRaw, _ := s.store.State("nginx_down_since", "")
+	if err := s.probeNginx(ctx); err != nil {
+		if downSinceRaw == "" {
+			if setErr := s.store.SetState("nginx_down_since", strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
+				s.log.Warn("save nginx down state", "err", setErr)
+			}
+			s.log.Warn("nginx health check failed; sending outage alert", "err", err)
+			s.sendText(ctx, s.adminID, s.nginxOutageText(now, err))
+		}
+		return false
+	}
+	if downSinceRaw != "" {
+		sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
+		since := time.UnixMilli(sinceMS).UTC()
+		duration := now.Sub(since)
+		if duration < 0 {
+			duration = 0
+		}
+		text := fmt.Sprintf("✅ Nginx снова доступен\nПроверка %s снова отвечает 200. Недоступность длилась %s (с %s).",
+			s.nginxURL(), formatDurationShort(duration), formatLocal(since, s.loc))
+		s.sendText(ctx, s.adminID, text)
+		if err := s.store.SetState("nginx_down_since", ""); err != nil {
+			s.log.Warn("clear nginx down state", "err", err)
+		}
+		s.log.Info("nginx health restored", "down_since", since.Format(time.RFC3339))
+	}
+	return true
+}
+
+// statusSummary probes both public components independently. It is used for
+// reports and admin questions: when note-ai or nginx is down the observer must
+// return a short deterministic diagnosis instead of calling the LLM and tools,
+// which depend on the unavailable service.
+func (s *Service) statusSummary(ctx context.Context, now time.Time) (string, bool) {
+	sections := make([]string, 0, 2)
+	if err := s.probeHealth(ctx); err != nil {
+		sections = append(sections, s.outageSummary(now, err))
+	}
+	if err := s.probeNginx(ctx); err != nil {
+		sections = append(sections, s.nginxOutageText(now, err))
+	}
+	if len(sections) == 0 {
+		return "", true
+	}
+	return strings.Join(sections, "\n\n"), false
+}
+
+func (s *Service) nginxOutageText(now time.Time, healthErr error) string {
+	lines := []string{
+		fmt.Sprintf("⚠️ Nginx недоступен или не отвечает: проверка %s не прошла — %v", s.nginxURL(), healthErr),
+	}
+	if raw, _ := s.store.State("nginx_down_since", ""); raw != "" {
+		if ms, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			since := time.UnixMilli(ms).UTC()
+			duration := now.Sub(since)
+			if duration < 0 {
+				duration = 0
+			}
+			lines = append(lines, fmt.Sprintf("Недоступен с %s (уже %s).", formatLocal(since, s.loc), formatDurationShort(duration)))
+		}
+	}
+	lines = append(lines,
+		"Note AI API при этом может быть доступен, но сайт и /api через nginx сейчас не работают.",
+		"Проверьте на VPS: systemctl status nginx; nginx -t; journalctl -u nginx -n 50 --no-pager; ss -ltnp | grep -E ':80|:443'",
+	)
+	return strings.Join(lines, "\n")
+}
+
 func (s *Service) healthURL() string {
 	if u := strings.TrimSpace(s.cfg.HealthURL); u != "" {
 		return u
@@ -387,13 +476,24 @@ func (s *Service) healthURL() string {
 // not use the internal monitoring API: that API lives inside note-ai, so when
 // the service is down it cannot report its own outage.
 func (s *Service) probeHealth(ctx context.Context) error {
+	return s.probeURL(ctx, s.healthURL())
+}
+
+func (s *Service) probeNginx(ctx context.Context) error {
+	if !s.nginxEnabled() {
+		return nil
+	}
+	return s.probeURL(ctx, s.nginxURL())
+}
+
+func (s *Service) probeURL(ctx context.Context, url string) error {
 	timeout := s.cfg.HealthTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	hctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(hctx, http.MethodGet, s.healthURL(), nil)
+	req, err := http.NewRequestWithContext(hctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
