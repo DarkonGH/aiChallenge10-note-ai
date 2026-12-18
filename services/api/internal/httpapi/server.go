@@ -57,6 +57,15 @@ func (a *API) Router() http.Handler {
 		r.Post("/auth/login", a.login)
 
 		r.Group(func(r chi.Router) {
+			r.Use(a.requireObserver)
+			r.Get("/monitor/health", a.monitorHealth)
+			r.Get("/monitor/overview", a.monitorOverview)
+			r.Get("/monitor/requests", a.monitorRequests)
+			r.Get("/monitor/tools", a.monitorTools)
+			r.Get("/monitor/metrics", a.monitorMetrics)
+		})
+
+		r.Group(func(r chi.Router) {
 			r.Use(a.requireUser)
 
 			r.Get("/me", a.me)

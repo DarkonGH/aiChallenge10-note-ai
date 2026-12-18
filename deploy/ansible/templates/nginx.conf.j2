@@ -88,6 +88,15 @@ server {
         proxy_send_timeout 300s;
     }
 
+    # Внутренний API мониторинга доступен только observer-агенту локально.
+    location = /api/v1/monitor {
+        return 404;
+    }
+
+    location ^~ /api/v1/monitor/ {
+        return 404;
+    }
+
     # API: SSE-стрим /api/v1/ask не буферизуем, иначе ответ придёт одним куском.
     # Лимиты применяются через map в nginx-limits.conf: пустой ключ = без лимита.
     location /api/ {

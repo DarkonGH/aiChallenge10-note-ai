@@ -38,6 +38,19 @@
     noteai_embedding_model: "{{ lookup('env', 'EMBEDDING_MODEL') | default('opencode-go/qwen3-embedding-8b', true) }}"
 
     noteai_grafana_password: "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD') | default('', true) }}"
+    noteai_vk_token: "{{ lookup('env', 'VK_GROUP_TOKEN') | default('', true) }}"
+    noteai_vk_group_id: "{{ lookup('env', 'VK_GROUP_ID') | default('', true) }}"
+    noteai_vk_admin_user_id: "{{ lookup('env', 'VK_ADMIN_USER_ID') | default('', true) }}"
+    noteai_llm_input_price: "{{ lookup('env', 'LLM_INPUT_PRICE_PER_1M') | default('0.28', true) }}"
+    noteai_llm_output_price: "{{ lookup('env', 'LLM_OUTPUT_PRICE_PER_1M') | default('0.42', true) }}"
+    noteai_embedding_price: "{{ lookup('env', 'EMBEDDING_PRICE_PER_1M') | default('0.02', true) }}"
+    noteai_observer_check_interval_seconds: 60
+    noteai_observer_alert_window_minutes: 5
+    noteai_observer_error_rate_threshold: 0.2
+    noteai_observer_min_errors: 3
+    noteai_observer_alert_cooldown_minutes: 30
+    noteai_observer_default_interval_minutes: 180
+    noteai_observer_default_budget_usd: 1.0
 
     victoriametrics_version: "1.158.0"
     victoriametrics_retention: "7d"
@@ -85,6 +98,11 @@
         name: grafana
         state: restarted
 
+    - name: Restart note-ai-observer
+      ansible.builtin.systemd:
+        name: note-ai-observer
+        state: restarted
+
   tasks:
     # --- provision ---------------------------------------------------------
     - name: Install packages
@@ -126,7 +144,40 @@
         - { path: /opt/note-ai, owner: noteai, group: noteai, mode: "0755" }
         - { path: /opt/note-ai/data, owner: noteai, group: noteai, mode: "0755" }
         - { path: /opt/note-ai/web, owner: noteai, group: noteai, mode: "0755" }
+        - { path: /etc/note-ai-observer, owner: root, group: noteai, mode: "0750" }
+        - { path: /var/lib/note-ai-observer, owner: noteai, group: noteai, mode: "0750" }
         - { path: "{{ noteai_webroot }}", owner: root, group: root, mode: "0755" }
+      tags: [provision]
+
+    - name: Generate observer internal token once
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ ! -s /etc/note-ai-observer/token ]; then
+          umask 077
+          python3 -c 'import secrets; print(secrets.token_hex(32))' > /etc/note-ai-observer/token
+        fi
+      args:
+        executable: /bin/bash
+        creates: /etc/note-ai-observer/token
+      tags: [provision]
+
+    - name: Ensure observer token file permissions
+      ansible.builtin.file:
+        path: /etc/note-ai-observer/token
+        owner: root
+        group: noteai
+        mode: "0640"
+      tags: [provision]
+
+    - name: Read observer internal token
+      ansible.builtin.slurp:
+        src: /etc/note-ai-observer/token
+      register: noteai_observer_token_file
+      tags: [provision]
+
+    - name: Set observer internal token fact
+      ansible.builtin.set_fact:
+        noteai_observer_token: "{{ noteai_observer_token_file.content | b64decode | trim }}"
       tags: [provision]
 
     - name: Check application secrets are provided
@@ -466,6 +517,27 @@
       notify: Restart grafana
       tags: [provision]
 
+    - name: Render observer environment file
+      ansible.builtin.template:
+        src: templates/observer.env.j2
+        dest: /etc/note-ai-observer/observer.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      notify: Restart note-ai-observer
+      tags: [provision]
+
+    - name: Render observer systemd unit
+      ansible.builtin.template:
+        src: templates/note-ai-observer.service.j2
+        dest: /etc/systemd/system/note-ai-observer.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart note-ai-observer
+      tags: [provision]
+
     - name: Enable and start monitoring services
       ansible.builtin.systemd:
         name: "{{ item }}"
@@ -476,6 +548,7 @@
         - victoriametrics
         - node-exporter
         - grafana
+        - note-ai-observer
       tags: [provision]
 
     - name: Apply monitoring configuration changes
@@ -542,6 +615,15 @@
       become: false
       tags: [provision]
 
+    - name: Verify internal monitoring API is not exposed publicly
+      ansible.builtin.uri:
+        url: "https://{{ noteai_domain }}/api/v1/monitor/overview"
+        status_code: 404
+      register: noteai_public_monitor
+      delegate_to: localhost
+      become: false
+      tags: [provision]
+
     # --- release -----------------------------------------------------------
     - name: Check release archive exists
       ansible.builtin.stat:
@@ -589,6 +671,7 @@
         - { path: /opt/note-ai, mode: "0755", recurse: false }
         - { path: /opt/note-ai/data, mode: "0755", recurse: false }
         - { path: /opt/note-ai/note-ai, mode: "0755", recurse: false }
+        - { path: /opt/note-ai/noteai-observer, mode: "0755", recurse: false }
         # u=rwX,go=rX: каталоги 0755, файлы 0644 (иначе nginx отдаёт 403)
         - { path: /opt/note-ai/web, mode: "u=rwX,go=rX", recurse: true }
       tags: [release]
@@ -604,6 +687,22 @@
         name: note-ai
         state: restarted
         daemon_reload: true
+      tags: [release]
+
+    - name: Restart note-ai-observer after release
+      ansible.builtin.systemd:
+        name: note-ai-observer
+        state: restarted
+        daemon_reload: true
+      tags: [release]
+
+    - name: Verify note-ai-observer is active
+      ansible.builtin.command: systemctl is-active note-ai-observer
+      register: noteai_observer_active
+      changed_when: false
+      until: noteai_observer_active.stdout == "active"
+      retries: 10
+      delay: 1
       tags: [release]
 
     - name: Wait for local healthcheck

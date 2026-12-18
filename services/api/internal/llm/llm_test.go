@@ -2,11 +2,14 @@ package llm
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"noteai/internal/telemetry"
 )
 
 func TestStreamCollectsDeltas(t *testing.T) {
@@ -87,5 +90,77 @@ func TestStreamSendsExtraHeaders(t *testing.T) {
 	c.Extra = map[string]string{"x-opencode-session": "note-ai", "Authorization": "Bearer override"}
 	if err := c.Stream(context.Background(), nil, func(string) error { return nil }); err != nil {
 		t.Fatalf("stream: %v", err)
+	}
+}
+
+type sinkCall struct {
+	kind, model string
+	usage       int
+	cost        float64
+	attempts    int
+	outcome     string
+}
+
+type testSink struct{ calls []sinkCall }
+
+func (s *testSink) RecordModelCall(_ context.Context, call telemetry.ModelCall) error {
+	s.calls = append(s.calls, sinkCall{kind: call.Kind, model: call.Model, usage: call.TotalTokens, cost: call.CostUSD, attempts: call.Attempts, outcome: call.Outcome})
+	return nil
+}
+
+func TestStreamParsesUsageAndStreamOptions(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	sink := &testSink{}
+	c := New(srv.URL, "", "test-model", 5*time.Second)
+	c.Tracker = &telemetry.Tracker{Pricing: telemetry.Pricing{InputPer1M: 1, OutputPer1M: 2}, Sink: sink}
+	res, err := c.StreamChat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil })
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if res.Usage.PromptTokens != 11 || res.Usage.CompletionTokens != 7 || res.Usage.TotalTokens != 18 || res.Usage.Estimated {
+		t.Fatalf("unexpected usage: %+v", res.Usage)
+	}
+	if !strings.Contains(body, `"include_usage":true`) {
+		t.Fatalf("stream_options missing in request: %s", body)
+	}
+	if len(sink.calls) != 1 || sink.calls[0].usage != 18 || sink.calls[0].cost <= 0 || sink.calls[0].attempts != 1 {
+		t.Fatalf("unexpected sink call: %+v", sink.calls)
+	}
+}
+
+func TestStreamRetriesTransientError(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			http.Error(w, "temporary", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	sink := &testSink{}
+	c := New(srv.URL, "", "test-model", 5*time.Second)
+	c.Tracker = &telemetry.Tracker{Pricing: telemetry.Pricing{InputPer1M: 1, OutputPer1M: 2}, Sink: sink}
+	res, err := c.StreamChat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil })
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if res.Attempts != 2 || calls != 2 || res.Content != "ok" {
+		t.Fatalf("unexpected retry result: res=%+v httpCalls=%d", res, calls)
+	}
+	if len(sink.calls) != 1 || sink.calls[0].attempts != 2 {
+		t.Fatalf("unexpected sink call: %+v", sink.calls)
 	}
 }

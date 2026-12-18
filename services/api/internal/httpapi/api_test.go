@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,8 +22,10 @@ import (
 	"noteai/internal/embeddings"
 	"noteai/internal/llm"
 	"noteai/internal/metrics"
+	"noteai/internal/monitor"
 	"noteai/internal/rag"
 	"noteai/internal/store"
+	"noteai/internal/telemetry"
 )
 
 func writeSSEText(w http.ResponseWriter, parts ...string) {
@@ -116,12 +119,19 @@ func newAPI(t *testing.T, token string, upstream http.Handler, mutate func(*conf
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	m := metrics.New()
+	tracker := &telemetry.Tracker{
+		Metrics: m,
+		Pricing: telemetry.Pricing{InputPer1M: 1, OutputPer1M: 2, EmbeddingPer1M: 0.5},
+		Sink:    st,
+	}
 	embed := embeddings.New(cfg.EmbeddingBaseURL, "", cfg.EmbeddingModel, 10*time.Second)
 	embed.Metrics = m
+	embed.Tracker = tracker
 	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
 	ragSvc.Metrics = m
 	client := llm.New(up.URL, "", "fake-model", 10*time.Second)
 	client.Metrics = m
+	client.Tracker = tracker
 	api := New(cfg, st, client, ragSvc, logger, m)
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
@@ -1160,4 +1170,71 @@ func TestMetricsEndpoint(t *testing.T) {
 
 func itoa(v int64) string {
 	return strconv.FormatInt(v, 10)
+}
+
+func TestMonitorAPI(t *testing.T) {
+	vm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query_range" || r.URL.Query().Get("query") != "up" {
+			t.Errorf("unexpected vm request %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+	}))
+	defer vm.Close()
+	srv, st := newAPI(t, "", nil, func(cfg *config.Config) {
+		cfg.ObserverToken = "obs-secret"
+		cfg.VMBaseURL = vm.URL
+	})
+	if resp, _ := doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/overview", "", ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("monitor without token: want 401, got %d", resp.StatusCode)
+	}
+	token := registerUser(t, srv, "monitor", "monitor-pass")
+	// Create a note (embedding model call) and ask a question (LLM model call).
+	if resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/notes", token, `{"title":"Заметка","body":"Текст заметки про монитор"}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create note: %d %s", resp.StatusCode, body)
+	}
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"Что в заметке?"}`)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("event: done")) {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+
+	now := time.Now().UTC()
+	q := "?from=" + url.QueryEscape(now.Add(-time.Hour).Format(time.RFC3339)) + "&to=" + url.QueryEscape(now.Add(time.Minute).Format(time.RFC3339))
+	resp, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/overview"+q, "obs-secret", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("overview: %d %s", resp.StatusCode, body)
+	}
+	var overview monitor.Overview
+	if err := json.Unmarshal(body, &overview); err != nil {
+		t.Fatalf("overview decode: %v %s", err, body)
+	}
+	if overview.Requests < 2 || overview.Tokens.Total == 0 || overview.CostUSD <= 0 {
+		t.Fatalf("unexpected overview: %+v", overview)
+	}
+	if len(overview.Models) < 2 {
+		t.Fatalf("expected llm + embedding models in overview: %+v", overview)
+	}
+	resp, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/requests"+q+"&sort=cost&limit=5", "obs-secret", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("requests: %d %s", resp.StatusCode, body)
+	}
+	var reqs monitor.RequestsResponse
+	if err := json.Unmarshal(body, &reqs); err != nil || len(reqs.Requests) == 0 {
+		t.Fatalf("requests decode: %v %s", err, body)
+	}
+	resp, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/tools"+q, "obs-secret", "")
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"tools"`)) {
+		t.Fatalf("tools: %d %s", resp.StatusCode, body)
+	}
+	resp, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/metrics"+q+"&query=up", "obs-secret", "")
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"status":"success"`)) {
+		t.Fatalf("metrics: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := doJSON(t, http.MethodGet, srv.URL+"/api/v1/monitor/metrics"+q, "obs-secret", ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("metrics without query: want 400, got %d", resp.StatusCode)
+	}
+	// Sanity: records are persisted in SQLite.
+	if calls, err := st.ListModelCalls(context.Background(), now.Add(-time.Hour), now.Add(time.Minute), 100); err != nil || len(calls) == 0 {
+		t.Fatalf("model calls not recorded: %v %v", calls, err)
+	}
 }

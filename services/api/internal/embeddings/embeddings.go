@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"noteai/internal/metrics"
+	"noteai/internal/telemetry"
 )
 
 // Client is an OpenAI-compatible embeddings client.
@@ -25,6 +27,16 @@ type Client struct {
 	Extra   map[string]string
 	HTTP    *http.Client
 	Metrics *metrics.Metrics
+	Tracker *telemetry.Tracker
+}
+
+type embedHTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *embedHTTPError) Error() string {
+	return fmt.Sprintf("embeddings http %d: %s", e.Status, e.Body)
 }
 
 // New builds an embeddings client for the given endpoint.
@@ -47,6 +59,10 @@ type embedResponse struct {
 		Index     int       `json:"index"`
 		Embedding []float32 `json:"embedding"`
 	} `json:"data"`
+	Usage *struct {
+		PromptTokens int `json:"prompt_tokens"`
+		TotalTokens  int `json:"total_tokens"`
+	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -58,20 +74,88 @@ func (c *Client) Embed(ctx context.Context, inputs []string) (vecs [][]float32, 
 		return nil, nil
 	}
 	start := time.Now()
-	defer func() {
-		c.Metrics.ObserveEmbedding(c.Model, err, time.Since(start))
-	}()
-	return c.embed(ctx, inputs)
+	const maxAttempts = 2
+	var attempts int
+	var usage telemetry.Usage
+	for {
+		attempts++
+		vecs, usage, err = c.embed(ctx, inputs)
+		if err == nil || attempts >= maxAttempts || !retryableEmbed(err) || ctx.Err() != nil {
+			break
+		}
+		reason := retryReasonEmbed(err)
+		if c.Tracker != nil {
+			c.Tracker.ObserveRetry("embedding", c.Model, reason)
+		} else {
+			c.Metrics.ObserveEmbeddingRetry(c.Model, reason)
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+			vecs = nil
+			goto done
+		case <-timer.C:
+		}
+	}
+done:
+	elapsed := time.Since(start)
+	c.Metrics.ObserveEmbedding(c.Model, err, elapsed)
+	if c.Tracker != nil {
+		c.Tracker.RecordEmbedding(ctx, telemetry.KindFrom(ctx, "embedding"), c.Model, usage, elapsed, err, attempts)
+	}
+	return vecs, err
 }
 
-func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, error) {
+func retryableEmbed(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var he *embedHTTPError
+	if errors.As(err, &he) {
+		return he.Status == 429 || he.Status >= 500
+	}
+	if strings.Contains(err.Error(), "embeddings error:") {
+		return false
+	}
+	return true
+}
+
+func retryReasonEmbed(err error) string {
+	var he *embedHTTPError
+	if errors.As(err, &he) {
+		if he.Status == 429 {
+			return "http_429"
+		}
+		if he.Status >= 500 {
+			return "http_5xx"
+		}
+		return "http"
+	}
+	return "network"
+}
+
+func estimateEmbedUsage(inputs []string) telemetry.Usage {
+	chars := 0
+	for _, in := range inputs {
+		chars += len([]rune(in))
+	}
+	tokens := chars / 4
+	if tokens < 1 && chars > 0 {
+		tokens = 1
+	}
+	return telemetry.Usage{PromptTokens: tokens, TotalTokens: tokens, Estimated: true}
+}
+
+func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, telemetry.Usage, error) {
 	body, err := json.Marshal(embedRequest{Model: c.Model, Input: inputs})
 	if err != nil {
-		return nil, fmt.Errorf("marshal embeddings: %w", err)
+		return nil, telemetry.Usage{}, fmt.Errorf("marshal embeddings: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/embeddings", bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build embeddings request: %w", err)
+		return nil, telemetry.Usage{}, fmt.Errorf("build embeddings request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.APIKey != "" {
@@ -87,45 +171,57 @@ func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, error
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("embeddings request: %w", err)
+		return nil, telemetry.Usage{}, fmt.Errorf("embeddings request: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read embeddings response: %w", err)
+		return nil, telemetry.Usage{}, fmt.Errorf("read embeddings response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("embeddings http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, telemetry.Usage{}, &embedHTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
 	}
 	var out embedResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("parse embeddings response: %w", err)
+		return nil, telemetry.Usage{}, fmt.Errorf("parse embeddings response: %w", err)
 	}
 	if out.Error != nil {
-		return nil, fmt.Errorf("embeddings error: %s", out.Error.Message)
+		return nil, telemetry.Usage{}, fmt.Errorf("embeddings error: %s", out.Error.Message)
 	}
 	if len(out.Data) != len(inputs) {
-		return nil, fmt.Errorf("embeddings returned %d vectors for %d inputs", len(out.Data), len(inputs))
+		return nil, telemetry.Usage{}, fmt.Errorf("embeddings returned %d vectors for %d inputs", len(out.Data), len(inputs))
 	}
 	vecs := make([][]float32, len(inputs))
 	for i, item := range out.Data {
 		_ = i
 		idx := item.Index
 		if idx < 0 || idx >= len(inputs) {
-			return nil, fmt.Errorf("embeddings returned invalid index %d", idx)
+			return nil, telemetry.Usage{}, fmt.Errorf("embeddings returned invalid index %d", idx)
 		}
 		if len(item.Embedding) == 0 {
-			return nil, fmt.Errorf("embeddings returned an empty vector")
+			return nil, telemetry.Usage{}, fmt.Errorf("embeddings returned an empty vector")
 		}
 		if vecs[idx] != nil {
-			return nil, fmt.Errorf("embeddings returned duplicate index %d", idx)
+			return nil, telemetry.Usage{}, fmt.Errorf("embeddings returned duplicate index %d", idx)
 		}
 		vecs[idx] = item.Embedding
 	}
 	for i, v := range vecs {
 		if v == nil {
-			return nil, fmt.Errorf("embeddings missing vector for input %d", i)
+			return nil, telemetry.Usage{}, fmt.Errorf("embeddings missing vector for input %d", i)
 		}
 	}
-	return vecs, nil
+	usage := estimateEmbedUsage(inputs)
+	if out.Usage != nil && (out.Usage.TotalTokens > 0 || out.Usage.PromptTokens > 0) {
+		prompt := out.Usage.PromptTokens
+		if prompt == 0 {
+			prompt = out.Usage.TotalTokens
+		}
+		total := out.Usage.TotalTokens
+		if total == 0 {
+			total = prompt
+		}
+		usage = telemetry.Usage{PromptTokens: prompt, TotalTokens: total}
+	}
+	return vecs, usage, nil
 }

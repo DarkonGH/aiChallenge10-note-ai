@@ -9,6 +9,7 @@ import (
 
 	"noteai/internal/llm"
 	"noteai/internal/planner"
+	"noteai/internal/telemetry"
 )
 
 type parseRequest struct {
@@ -49,6 +50,8 @@ func (a *API) parsePlan(w http.ResponseWriter, r *http.Request) {
 	system, user := planner.Prompt(req.Text, loc, now)
 	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
 	defer cancel()
+	ctx = telemetry.WithRunID(ctx, telemetry.NewRunID())
+	ctx = telemetry.WithKind(ctx, "plan_parse")
 	var buf strings.Builder
 	err := a.llm.Stream(ctx, []llm.Message{
 		{Role: "system", Content: system},

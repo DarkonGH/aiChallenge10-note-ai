@@ -13,6 +13,7 @@ import (
 	"noteai/internal/llm"
 	"noteai/internal/metrics"
 	"noteai/internal/store"
+	"noteai/internal/telemetry"
 )
 
 const maxAgentSteps = 6
@@ -99,8 +100,11 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 		{Role: "system", Content: a.agentSystemPrompt(loc, now)},
 		{Role: "user", Content: req.Question},
 	}
+	runID := telemetry.NewRunID()
 	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
 	defer cancel()
+	ctx = telemetry.WithRunID(ctx, runID)
+	ctx = telemetry.WithKind(ctx, "ask")
 	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
 }
 
@@ -148,14 +152,19 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 
 	loc := a.location("")
 	now := time.Now()
+	runID := telemetry.NewRunID()
+	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
+	defer cancel()
+	ctx = telemetry.WithRunID(ctx, runID)
+	ctx = telemetry.WithKind(ctx, "ask")
 	var (
 		payload any
 		toolOK  = true
 	)
 	if req.Approve {
 		a.metrics.ObserveConfirmation("approved")
-		out, execErr := agent.Execute(r.Context(), a.store, userID, loc, now, action.Tool, action.Arguments, a.rag)
-		a.metrics.ObserveToolCall(action.Tool, metrics.Outcome(execErr))
+		out, execErr := agent.Execute(ctx, a.store, userID, loc, now, action.Tool, action.Arguments, a.rag)
+		a.observeToolCall(ctx, action.Tool, metrics.Outcome(execErr))
 		if execErr != nil {
 			toolOK = false
 			payload = map[string]string{"error": execErr.Error()}
@@ -164,7 +173,7 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		a.metrics.ObserveConfirmation("rejected")
-		a.metrics.ObserveToolCall(action.Tool, "rejected")
+		a.observeToolCall(ctx, action.Tool, "rejected")
 		toolOK = false
 		payload = map[string]any{"rejected": true, "message": "Пользователь отменил действие"}
 	}
@@ -184,9 +193,14 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 	messages = append(messages, llm.Message{Role: "tool", ToolCallID: action.CallID, Content: string(content)})
 
 	counts := a.agentCounts(r.Context(), userID)
-	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
-	defer cancel()
 	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
+}
+
+func (a *API) observeToolCall(ctx context.Context, tool, outcome string) {
+	a.metrics.ObserveToolCall(tool, outcome)
+	if err := a.store.RecordToolCall(ctx, telemetry.RunIDFrom(ctx), tool, outcome, time.Now().UTC()); err != nil {
+		a.log.Warn("record tool call", "tool", tool, "err", err)
+	}
 }
 
 func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messages []llm.Message, counts agentCounts, start time.Time) {
@@ -198,7 +212,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 	var chars int
 	for step := 0; step < maxAgentSteps; step++ {
 		now := time.Now()
-		result, err := a.llm.StreamChat(ctx, messages, agent.Specs(), func(text string) error {
+		result, err := a.llm.StreamChat(telemetry.WithKind(ctx, "ask"), messages, agent.Specs(), func(text string) error {
 			chars += len([]rune(text))
 			a.metrics.AskDeltas.Inc()
 			return sse.send("delta", map[string]string{"text": text})
@@ -241,7 +255,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 		})
 
 		if !json.Valid([]byte(args)) {
-			a.metrics.ObserveToolCall(name, "invalid_arguments")
+			a.observeToolCall(ctx, name, "invalid_arguments")
 			if err := a.sendToolError(sse, &messages, call.ID, name, "arguments must be valid JSON"); err != nil {
 				return
 			}
@@ -258,13 +272,13 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 			action, err := a.store.CreatePendingAction(ctx, userID, name, args, summary, call.ID, string(encoded), actionTTL)
 			if err != nil {
 				outcome = "error"
-				a.metrics.ObserveToolCall(name, "error")
+				a.observeToolCall(ctx, name, "error")
 				a.log.Error("create pending action", "err", err)
 				_ = sse.send("error", map[string]string{"message": "cannot save pending action"})
 				return
 			}
 			outcome = "confirm_required"
-			a.metrics.ObserveToolCall(name, "pending")
+			a.observeToolCall(ctx, name, "pending")
 			_ = sse.send("confirm_required", map[string]any{
 				"action_id":  action.ID,
 				"call_id":    call.ID,
@@ -289,7 +303,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 				execErr = err
 			}
 		}
-		a.metrics.ObserveToolCall(name, metrics.Outcome(execErr))
+		a.observeToolCall(ctx, name, metrics.Outcome(execErr))
 		if err := sse.send("tool_result", map[string]any{
 			"id":     call.ID,
 			"name":   name,

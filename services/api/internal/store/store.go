@@ -88,6 +88,31 @@ CREATE TABLE IF NOT EXISTS note_chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_note_chunks_user_model ON note_chunks(user_id, model);
 CREATE INDEX IF NOT EXISTS idx_note_chunks_note ON note_chunks(note_id);
+CREATE TABLE IF NOT EXISTS model_calls (
+	id                INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id            TEXT NOT NULL DEFAULT '',
+	kind              TEXT NOT NULL,
+	model             TEXT NOT NULL,
+	prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+	completion_tokens INTEGER NOT NULL DEFAULT 0,
+	total_tokens      INTEGER NOT NULL DEFAULT 0,
+	estimated         INTEGER NOT NULL DEFAULT 0,
+	cost_usd          REAL NOT NULL DEFAULT 0,
+	duration_ms       INTEGER NOT NULL DEFAULT 0,
+	outcome           TEXT NOT NULL,
+	error_type        TEXT NOT NULL DEFAULT '',
+	attempts          INTEGER NOT NULL DEFAULT 1,
+	created_at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_model_calls_created ON model_calls(created_at DESC);
+CREATE TABLE IF NOT EXISTS tool_calls (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id     TEXT NOT NULL DEFAULT '',
+	tool       TEXT NOT NULL,
+	outcome    TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_created ON tool_calls(created_at DESC);
 `
 
 // Open opens (and initialises) the database at path.
