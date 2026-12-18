@@ -23,9 +23,11 @@ data/
 *.log
 !results/day31/*.log
 !results/day32/*.log
+!results/day33/*.log
 coverage/
 
 # build artifacts
 artifacts/
 results/day31/*.mp4
 results/day32/*.mp4
+results/day33/*.mp4
