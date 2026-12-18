@@ -902,7 +902,7 @@ func TestPendingActionExpiryAndUnknown(t *testing.T) {
 	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", token, `{"action_id":"nope","approve":true}`); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown action: want 404, got %d", resp.StatusCode)
 	}
-	action, err := st.CreatePendingAction(context.Background(), 1, "create_note", `{"title":"x"}`, "Создать заметку",
+	action, err := st.CreatePendingAction(context.Background(), 1, 0, "create_note", `{"title":"x"}`, "Создать заметку",
 		"call_x", `[]`, 10*time.Millisecond)
 	if err != nil {
 		t.Fatalf("create pending action: %v", err)
@@ -1236,5 +1236,315 @@ func TestMonitorAPI(t *testing.T) {
 	// Sanity: records are persisted in SQLite.
 	if calls, err := st.ListModelCalls(context.Background(), now.Add(-time.Hour), now.Add(time.Minute), 100); err != nil || len(calls) == 0 {
 		t.Fatalf("model calls not recorded: %v %v", calls, err)
+	}
+}
+
+func TestConversationsCRUDAndIsolation(t *testing.T) {
+	srv, _ := newAPI(t, "", defaultUpstream(), nil)
+	denis := registerUser(t, srv, "denis", "s3cret-pass")
+	lena := registerUser(t, srv, "lena", "s3cret-pass")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/conversations", denis, `{"title":"  Планы   на неделю "}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create conversation: %d %s", resp.StatusCode, body)
+	}
+	var conv struct {
+		ID    int64  `json:"id"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(body, &conv); err != nil || conv.ID == 0 || conv.Title != "Планы на неделю" {
+		t.Fatalf("bad conversation: %v %s", err, body)
+	}
+
+	_, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/conversations", denis, ``)
+	if !bytes.Contains(body, []byte(`"title":"Новый диалог"`)) {
+		t.Fatalf("default title missing: %s", body)
+	}
+
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/conversations", denis, "")
+	if !bytes.Contains(body, []byte(`"Планы на неделю"`)) {
+		t.Fatalf("list conversations: %s", body)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/conversations", lena, "")
+	if !bytes.Contains(body, []byte(`"conversations":[]`)) {
+		t.Fatalf("foreign conversation leaked: %s", body)
+	}
+
+	resp, body = doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, conv.ID), denis, "")
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"messages":[]`)) {
+		t.Fatalf("get conversation: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, conv.ID), lena, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign get: want 404, got %d", resp.StatusCode)
+	}
+	if resp, _ := doJSON(t, http.MethodDelete, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, conv.ID), lena, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign delete: want 404, got %d", resp.StatusCode)
+	}
+	if resp, _ := doJSON(t, http.MethodDelete, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, conv.ID), denis, ""); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: want 204, got %d", resp.StatusCode)
+	}
+	if resp, _ := doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, conv.ID), denis, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("get deleted: want 404, got %d", resp.StatusCode)
+	}
+}
+
+func conversationIDFromEvents(t *testing.T, events []sseEvent) int64 {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Event != "context" {
+			continue
+		}
+		raw, ok := ev.Data["conversation_id"].(float64)
+		if !ok || raw <= 0 {
+			t.Fatalf("context has no conversation_id: %+v", ev.Data)
+		}
+		return int64(raw)
+	}
+	t.Fatalf("no context event: %+v", events)
+	return 0
+}
+
+func conversationMessages(t *testing.T, srv *httptest.Server, token string, id int64) []conversationMessageView {
+	t.Helper()
+	resp, body := doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, id), token, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get conversation: %d %s", resp.StatusCode, body)
+	}
+	var detail struct {
+		Messages []conversationMessageView `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode conversation: %v %s", err, body)
+	}
+	return detail.Messages
+}
+
+func TestAskPersistsConversationAndSendsHistory(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		bodies  []string
+		replies = []string{"Первый ответ.", "Второй ответ.", "Третий ответ."}
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		n := len(bodies)
+		bodies = append(bodies, string(data))
+		mu.Unlock()
+		if n >= len(replies) {
+			t.Errorf("unexpected model call %d", n+1)
+			writeSSEText(w, "лишний")
+			return
+		}
+		writeSSEText(w, replies[n])
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	denis := registerUser(t, srv, "denis", "s3cret-pass")
+	lena := registerUser(t, srv, "lena", "s3cret-pass")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, `{"question":"Первая тема"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first ask: %d %s", resp.StatusCode, body)
+	}
+	convID := conversationIDFromEvents(t, readSSE(t, bytes.NewReader(body)))
+	msgs := conversationMessages(t, srv, denis, convID)
+	if len(msgs) != 2 || msgs[0].Role != "user" || msgs[0].Content != "Первая тема" || msgs[1].Role != "assistant" || msgs[1].Content != "Первый ответ." {
+		t.Fatalf("unexpected saved turn: %+v", msgs)
+	}
+
+	req := fmt.Sprintf(`{"question":"А что я спрашивал до этого?","conversation_id":%d}`, convID)
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("follow-up ask: %d %s", resp.StatusCode, body)
+	}
+	if got := conversationIDFromEvents(t, readSSE(t, bytes.NewReader(body))); got != convID {
+		t.Fatalf("follow-up used conversation %d, want %d", got, convID)
+	}
+	mu.Lock()
+	secondBody := bodies[1]
+	mu.Unlock()
+	for _, want := range []string{"Первая тема", "Первый ответ.", "А что я спрашивал до этого?"} {
+		if !strings.Contains(secondBody, want) {
+			t.Fatalf("follow-up model request missing %q: %s", want, secondBody)
+		}
+	}
+	msgs = conversationMessages(t, srv, denis, convID)
+	if len(msgs) != 4 || msgs[2].Content != "А что я спрашивал до этого?" || msgs[3].Content != "Второй ответ." {
+		t.Fatalf("unexpected follow-up turn: %+v", msgs)
+	}
+
+	// A question without conversation_id starts a fresh dialog.
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, `{"question":"Новая тема"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("new dialog ask: %d %s", resp.StatusCode, body)
+	}
+	otherID := conversationIDFromEvents(t, readSSE(t, bytes.NewReader(body)))
+	if otherID == convID {
+		t.Fatalf("new dialog reused conversation id %d", convID)
+	}
+	// A fresh conversation must not carry history from the previous one.
+	mu.Lock()
+	thirdBody := bodies[2]
+	mu.Unlock()
+	if strings.Contains(thirdBody, "Первая тема") || strings.Contains(thirdBody, "Второй ответ.") {
+		t.Fatalf("new conversation leaked previous history: %s", thirdBody)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/conversations", denis, "")
+	if !bytes.Contains(body, []byte(`"Новая тема"`)) || !bytes.Contains(body, []byte(`"Первая тема"`)) {
+		t.Fatalf("expected both conversations: %s", body)
+	}
+	if resp, _ := doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/v1/conversations/%d", srv.URL, convID), lena, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign conversation history leaked: %d", resp.StatusCode)
+	}
+	if resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", lena, fmt.Sprintf(`{"question":"чужое","conversation_id":%d}`, convID)); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign ask into conversation: want 404, got %d", resp.StatusCode)
+	}
+}
+
+func TestConfirmationPersistsInConversationAndContinuesHistory(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		calls  int
+		bodies []string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		bodies = append(bodies, string(data))
+		mu.Unlock()
+		switch n {
+		case 1:
+			writeSSEToolCall(w, "call_1", "create_note", `{"title":"Купить хлеб"}`)
+		case 2:
+			writeSSEText(w, "Создал заметку.")
+		default:
+			writeSSEText(w, "Да, заметку создал.")
+		}
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	denis := registerUser(t, srv, "denis", "s3cret-pass")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, `{"question":"создай заметку купить хлеб"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	events := readSSE(t, bytes.NewReader(body))
+	convID := conversationIDFromEvents(t, events)
+	var actionID string
+	for _, ev := range events {
+		if ev.Event == "confirm_required" {
+			actionID, _ = ev.Data["action_id"].(string)
+		}
+	}
+	if actionID == "" {
+		t.Fatalf("no confirm event: %+v", events)
+	}
+	msgs := conversationMessages(t, srv, denis, convID)
+	if len(msgs) != 1 || msgs[0].Content != "создай заметку купить хлеб" {
+		t.Fatalf("pending turn should show only user question: %+v", msgs)
+	}
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", denis, fmt.Sprintf(`{"action_id":%q,"approve":true}`, actionID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirm: %d %s", resp.StatusCode, body)
+	}
+	msgs = conversationMessages(t, srv, denis, convID)
+	if len(msgs) != 2 || msgs[1].Role != "assistant" || msgs[1].Content != "Создал заметку." {
+		t.Fatalf("confirmation answer not saved: %+v", msgs)
+	}
+
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, fmt.Sprintf(`{"question":"Точно создал?","conversation_id":%d}`, convID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("follow-up after confirm: %d %s", resp.StatusCode, body)
+	}
+	if got := conversationIDFromEvents(t, readSSE(t, bytes.NewReader(body))); got != convID {
+		t.Fatalf("follow-up changed conversation: %d != %d", got, convID)
+	}
+	mu.Lock()
+	followBody := bodies[len(bodies)-1]
+	mu.Unlock()
+	for _, want := range []string{"создай заметку купить хлеб", "Создал заметку.", "Точно создал?"} {
+		if !strings.Contains(followBody, want) {
+			t.Fatalf("follow-up after confirm missing %q: %s", want, followBody)
+		}
+	}
+}
+
+func TestNewQuestionCancelsPendingActionInConversation(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls int
+		third string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n == 3 {
+			third = string(data)
+		}
+		mu.Unlock()
+		switch n {
+		case 1:
+			writeSSEToolCall(w, "call_stale", "create_note", `{"title":"Старое действие"}`)
+		case 2:
+			writeSSEText(w, "Отвечаю на новый вопрос.")
+		default:
+			writeSSEText(w, "Продолжаю без старого действия.")
+		}
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	denis := registerUser(t, srv, "denis", "s3cret-pass")
+
+	resp, body := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, `{"question":"создай заметку старое действие"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	events := readSSE(t, bytes.NewReader(body))
+	convID := conversationIDFromEvents(t, events)
+	actionID := ""
+	for _, ev := range events {
+		if ev.Event == "confirm_required" {
+			actionID, _ = ev.Data["action_id"].(string)
+		}
+	}
+	if actionID == "" {
+		t.Fatalf("no confirm event: %+v", events)
+	}
+
+	// A new question in the same dialog invalidates the stale confirmation.
+	resp, body = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", denis, fmt.Sprintf(`{"question":"передумал, расскажи про планы","conversation_id":%d}`, convID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second ask: %d %s", resp.StatusCode, body)
+	}
+	_ = readSSE(t, bytes.NewReader(body))
+	resp, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask/confirm", denis, fmt.Sprintf(`{"action_id":%q,"approve":true}`, actionID))
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale action confirm: want 409, got %d", resp.StatusCode)
+	}
+	_, body = doJSON(t, http.MethodGet, srv.URL+"/api/v1/notes", denis, "")
+	if !bytes.Contains(body, []byte(`"notes":[]`)) {
+		t.Fatalf("stale action must not create note: %s", body)
+	}
+	mu.Lock()
+	thirdBody := third
+	mu.Unlock()
+	if strings.Contains(thirdBody, "Старое действие") && strings.Contains(thirdBody, "create_note") {
+		t.Logf("history includes stale tool call (expected; it was cancelled, not executed): %s", thirdBody)
 	}
 }

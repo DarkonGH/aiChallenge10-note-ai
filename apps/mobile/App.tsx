@@ -22,6 +22,7 @@ import {
   isReadOnlyTool,
   type AgentToolResult,
   type AskEvent,
+  type ConversationMessage,
   type Note,
   type User,
 } from "@noteai/client-ts";
@@ -34,6 +35,7 @@ import { ToolResults } from "./src/ToolResults";
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
 const TOKEN_KEY = "noteai.token";
+const CONVERSATION_KEY = "noteai.conversation";
 
 type Tab = "notes" | "plans" | "ask";
 type Draft = { title: string; body: string; tags: string };
@@ -101,6 +103,10 @@ function AppInner() {
   const [saving, setSaving] = useState(false);
 
   const [question, setQuestion] = useState("");
+  const [history, setHistory] = useState<ConversationMessage[]>([]);
+  const [liveQuestion, setLiveQuestion] = useState("");
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const conversationRef = useRef<number | null>(null);
   const [answer, setAnswer] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
@@ -111,6 +117,17 @@ function AppInner() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+
+  const rememberConversation = useCallback((id: number | null) => {
+    conversationRef.current = id;
+    setConversationId(id);
+    void (id
+      ? SecureStore.setItemAsync(CONVERSATION_KEY, String(id))
+      : SecureStore.deleteItemAsync(CONVERSATION_KEY)
+    ).catch(() => {
+      /* storage unavailable */
+    });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -180,6 +197,41 @@ function AppInner() {
     if (user) void load();
   }, [user, load]);
 
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      let detail = null;
+      try {
+        const stored = Number((await SecureStore.getItemAsync(CONVERSATION_KEY)) ?? 0);
+        if (stored > 0) {
+          try {
+            detail = await client.getConversation(stored);
+          } catch (e) {
+            if (!(e instanceof ApiError && e.status === 404)) throw e;
+          }
+        }
+        if (!detail) {
+          const list = await client.listConversations();
+          if (list.length > 0) detail = await client.getConversation(list[0].id);
+        }
+      } catch (e) {
+        if (!cancelled && !(e instanceof ApiError && e.status === 401)) setAskError(describe(e));
+      }
+      if (cancelled) return;
+      if (detail) {
+        rememberConversation(detail.conversation.id);
+        setHistory(detail.messages);
+      } else {
+        rememberConversation(null);
+        setHistory([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, rememberConversation, user]);
+
   function onAuth(newToken: string) {
     setNotice(null);
     setToken(newToken);
@@ -189,9 +241,12 @@ function AppInner() {
   function logout(message?: string) {
     abortRef.current?.abort();
     void storeToken("");
+    rememberConversation(null);
     setToken("");
     setUser(null);
     setNotes([]);
+    setHistory([]);
+    setLiveQuestion("");
     setAnswer("");
     setContext(null);
     setSteps([]);
@@ -258,6 +313,9 @@ function AppInner() {
         break;
       case "context":
         setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
+        if (event.conversationId > 0 && conversationRef.current !== event.conversationId) {
+          rememberConversation(event.conversationId);
+        }
         break;
       case "done":
         setContext((prev) => ({
@@ -311,10 +369,44 @@ function AppInner() {
     }
   }
 
+  async function finishTurn() {
+    const id = conversationRef.current;
+    if (id) {
+      try {
+        const detail = await client.getConversation(id);
+        setHistory(detail.messages);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          rememberConversation(null);
+          setHistory([]);
+        }
+      }
+    }
+    setLiveQuestion("");
+    setAnswer("");
+    setSteps([]);
+    setToolResults([]);
+    setPending(null);
+  }
+
+  function newDialog() {
+    if (streaming) abortRef.current?.abort();
+    rememberConversation(null);
+    setHistory([]);
+    setLiveQuestion("");
+    setAnswer("");
+    setAskError(null);
+    setContext(null);
+    setSteps([]);
+    setToolResults([]);
+    setPending(null);
+  }
+
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
     setQuestion("");
+    setLiveQuestion(text);
     setAnswer("");
     setAskError(null);
     setContext(null);
@@ -322,18 +414,24 @@ function AppInner() {
     setToolResults([]);
     setPending(null);
     setStreaming(true);
+    let needsConfirm = false;
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.ask(text, {
+        conversationId: conversationRef.current ?? undefined,
         signal: controller.signal,
-        onEvent: applyAgentEvent,
+        onEvent: (event) => {
+          if (event.type === "confirm_required") needsConfirm = true;
+          applyAgentEvent(event);
+        },
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
     } finally {
       setStreaming(false);
       abortRef.current = null;
+      if (!needsConfirm) await finishTurn();
     }
   }
 
@@ -343,12 +441,16 @@ function AppInner() {
     setPending(null);
     setAskError(null);
     setStreaming(true);
+    let needsConfirm = false;
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.confirmAction(action.actionId, approve, {
         signal: controller.signal,
-        onEvent: applyAgentEvent,
+        onEvent: (event) => {
+          if (event.type === "confirm_required") needsConfirm = true;
+          applyAgentEvent(event);
+        },
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
@@ -356,6 +458,7 @@ function AppInner() {
       setStreaming(false);
       abortRef.current = null;
       if (approve) void load(query.trim());
+      if (!needsConfirm) await finishTurn();
     }
   }
 
@@ -459,14 +562,23 @@ function AppInner() {
 
       {tab === "ask" && (
         <KeyboardAvoidingView style={styles.flex} behavior="padding">
-          <View style={styles.contextRow}>
-            <Text style={styles.contextText}>
+          <View style={styles.askTopRow}>
+            <Text style={styles.askContextText}>
               {context
                 ? `${context.notes} заметок и ${context.plans} планов в контексте${
                     context.model ? ` · ${context.model}` : ""
                   }`
                 : `${notes.length} заметок доступно`}
             </Text>
+            {(conversationId || history.length > 0 || liveQuestion || streaming || pending) && (
+              <Pressable
+                style={[styles.newDialog, streaming && styles.disabled]}
+                onPress={newDialog}
+                disabled={streaming}
+              >
+                <Text style={styles.ghostText}>Новый диалог</Text>
+              </Pressable>
+            )}
           </View>
 
           <ScrollView
@@ -475,6 +587,28 @@ function AppInner() {
             contentContainerStyle={styles.chatContent}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           >
+            {history.map((message) => {
+              const mine = message.role === "user";
+              return (
+                <View
+                  key={message.id}
+                  style={[styles.chatTurn, mine ? styles.chatTurnUser : styles.chatTurnAssistant]}
+                >
+                  <View style={[styles.chatBubble, mine ? styles.chatBubbleUser : styles.chatBubbleAssistant]}>
+                    <Text style={[styles.chatBubbleText, mine && styles.chatBubbleUserText]}>
+                      {message.content}
+                    </Text>
+                  </View>
+                </View>
+              );
+            })}
+            {liveQuestion ? (
+              <View style={[styles.chatTurn, styles.chatTurnUser]}>
+                <View style={[styles.chatBubble, styles.chatBubbleUser]}>
+                  <Text style={[styles.chatBubbleText, styles.chatBubbleUserText]}>{liveQuestion}</Text>
+                </View>
+              </View>
+            ) : null}
             {steps.length > 0 && (
               <View style={styles.agentSteps}>
                 {groupAgentSteps(steps).map((step) => (
@@ -498,15 +632,19 @@ function AppInner() {
             <ToolResults results={toolResults} />
             {answer ? (
               <Text style={styles.answer}>{answer}</Text>
-            ) : (
+            ) : liveQuestion || streaming || pending ? (
               <Text style={styles.hint}>
                 {streaming
                   ? "Думаю…"
                   : pending
                     ? "Подтверди действие в карточке ниже, и ассистент продолжит."
-                    : "Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное."}
+                    : "Думаю…"}
               </Text>
-            )}
+            ) : history.length === 0 && !askError ? (
+              <Text style={styles.hint}>
+                Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное.
+              </Text>
+            ) : null}
             {askError && <Text style={styles.error}>{askError}</Text>}
             {pending && (
               <View style={styles.confirmCard}>

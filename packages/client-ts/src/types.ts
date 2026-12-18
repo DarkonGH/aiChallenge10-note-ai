@@ -61,9 +61,38 @@ export interface ParsedPlan {
   source: "llm" | "heuristic" | string;
 }
 
+export interface Conversation {
+  id: number;
+  title: string;
+  /** RFC 3339 timestamp */
+  created_at: string;
+  /** RFC 3339 timestamp */
+  updated_at: string;
+}
+
+export interface ConversationMessage {
+  id: number;
+  role: "user" | "assistant" | string;
+  content: string;
+  /** RFC 3339 timestamp */
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  conversation: Conversation;
+  messages: ConversationMessage[];
+}
+
 /** Events emitted by POST /api/v1/ask and /api/v1/ask/confirm (SSE). */
 export type AskEvent =
-  | { type: "context"; noteIds: number[]; notes: number; plans: number; model: string }
+  | {
+      type: "context";
+      conversationId: number;
+      noteIds: number[];
+      notes: number;
+      plans: number;
+      model: string;
+    }
   | { type: "tool_call"; id: string; name: string; arguments: Record<string, unknown> }
   | { type: "tool_result"; id: string; name: string; ok: boolean; result: unknown }
   | {

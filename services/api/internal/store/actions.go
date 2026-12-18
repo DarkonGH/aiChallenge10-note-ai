@@ -16,21 +16,22 @@ var ErrActionExpired = errors.New("action expired")
 
 // PendingAction is a mutating tool call waiting for the user's confirmation.
 type PendingAction struct {
-	ID        string
-	UserID    int64
-	Tool      string
-	Arguments string
-	Summary   string
-	CallID    string
-	Messages  string
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	Used      bool
+	ID             string
+	UserID         int64
+	ConversationID int64
+	Tool           string
+	Arguments      string
+	Summary        string
+	CallID         string
+	Messages       string
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	Used           bool
 }
 
 // CreatePendingAction stores a mutating tool call together with the
 // conversation state needed to resume the agent after confirmation.
-func (s *Store) CreatePendingAction(ctx context.Context, userID int64, tool, arguments, summary, callID, messages string, ttl time.Duration) (PendingAction, error) {
+func (s *Store) CreatePendingAction(ctx context.Context, userID, conversationID int64, tool, arguments, summary, callID, messages string, ttl time.Duration) (PendingAction, error) {
 	id, err := randomID()
 	if err != nil {
 		return PendingAction{}, err
@@ -38,22 +39,23 @@ func (s *Store) CreatePendingAction(ctx context.Context, userID int64, tool, arg
 	now := time.Now().UTC()
 	expires := now.Add(ttl)
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO pending_actions (id, user_id, tool, arguments, summary, call_id, messages, created_at, expires_at, used)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-		id, userID, tool, arguments, summary, callID, messages, now.UnixMilli(), expires.UnixMilli(),
+		`INSERT INTO pending_actions (id, user_id, conversation_id, tool, arguments, summary, call_id, messages, created_at, expires_at, used)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		id, userID, conversationID, tool, arguments, summary, callID, messages, now.UnixMilli(), expires.UnixMilli(),
 	); err != nil {
 		return PendingAction{}, fmt.Errorf("insert pending action: %w", err)
 	}
 	return PendingAction{
-		ID:        id,
-		UserID:    userID,
-		Tool:      tool,
-		Arguments: arguments,
-		Summary:   summary,
-		CallID:    callID,
-		Messages:  messages,
-		CreatedAt: now,
-		ExpiresAt: expires,
+		ID:             id,
+		UserID:         userID,
+		ConversationID: conversationID,
+		Tool:           tool,
+		Arguments:      arguments,
+		Summary:        summary,
+		CallID:         callID,
+		Messages:       messages,
+		CreatedAt:      now,
+		ExpiresAt:      expires,
 	}, nil
 }
 
@@ -73,9 +75,9 @@ func (s *Store) TakePendingAction(ctx context.Context, userID int64, id string, 
 		used             int
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, user_id, tool, arguments, summary, call_id, messages, created_at, expires_at, used
+		`SELECT id, user_id, conversation_id, tool, arguments, summary, call_id, messages, created_at, expires_at, used
 		 FROM pending_actions WHERE id = ? AND user_id = ?`, id, userID,
-	).Scan(&action.ID, &action.UserID, &action.Tool, &action.Arguments, &action.Summary, &action.CallID, &action.Messages, &created, &expires, &used)
+	).Scan(&action.ID, &action.UserID, &action.ConversationID, &action.Tool, &action.Arguments, &action.Summary, &action.CallID, &action.Messages, &created, &expires, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PendingAction{}, ErrNotFound
 	}

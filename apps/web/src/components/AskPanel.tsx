@@ -3,6 +3,7 @@ import {
   aggregateToolResults,
   groupAgentSteps,
   type AgentToolResult,
+  type ConversationMessage,
 } from "@noteai/client-ts";
 
 export interface AgentStep {
@@ -22,6 +23,10 @@ export interface PendingConfirm {
 
 interface Props {
   question: string;
+  history: ConversationMessage[];
+  liveQuestion: string;
+  conversationId: number | null;
+  onNewDialog: () => void;
   answer: string;
   streaming: boolean;
   context: { notes: number; plans: number; model: string } | null;
@@ -37,24 +42,53 @@ interface Props {
 }
 
 export function AskPanel(props: Props) {
-  const { question, answer, streaming, context, error, steps, toolResults, pending } = props;
+  const {
+    question,
+    history,
+    liveQuestion,
+    conversationId,
+    answer,
+    streaming,
+    context,
+    error,
+    steps,
+    toolResults,
+    pending,
+  } = props;
   const answerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     answerRef.current?.scrollTo({ top: answerRef.current.scrollHeight });
-  }, [answer, steps, toolResults]);
+  }, [answer, steps, toolResults, history, liveQuestion, streaming]);
+
+  const showActiveTurn = Boolean(liveQuestion || streaming || pending);
+  const showNewDialog = Boolean(conversationId || history.length > 0 || showActiveTurn || streaming);
 
   return (
     <section className="panel ask">
       <div className="panel-head">
         <h2>Спросить ИИ</h2>
-        {context ? (
-          <span className="pill pill-ok">
-            {context.notes} заметок и {context.plans} планов{context.model ? ` · ${context.model}` : ""}
-          </span>
-        ) : (
-          <span className="pill pill-muted">{props.notesCount} заметок доступно</span>
-        )}
+        <div className="ask-head-actions">
+          {context ? (
+            <span className="pill pill-ok">
+              {context.notes} заметок и {context.plans} планов
+              {context.model ? ` · ${context.model}` : ""}
+            </span>
+          ) : (
+            <span className="pill pill-muted">{props.notesCount} заметок доступно</span>
+          )}
+          {showNewDialog && (
+            <button
+              type="button"
+              className="ghost new-dialog"
+              onClick={props.onNewDialog}
+              disabled={streaming}
+              title="Начать новый диалог без предыдущих сообщений"
+            >
+              Новый диалог
+            </button>
+          )}
+        </div>
       </div>
 
       {steps.length > 0 && (
@@ -72,21 +106,37 @@ export function AskPanel(props: Props) {
       )}
 
       <div className="chat" ref={answerRef}>
+        {history.map((message) => (
+          <div className={`chat-turn chat-turn-${message.role}`} key={message.id}>
+            <div className={`chat-bubble chat-bubble-${message.role}`}>
+              {message.content}
+            </div>
+          </div>
+        ))}
+        {liveQuestion && (
+          <div className="chat-turn chat-turn-user">
+            <div className="chat-bubble chat-bubble-user">{liveQuestion}</div>
+          </div>
+        )}
         <ToolResults results={toolResults} />
         {answer ? (
           <div className="answer">
             {answer}
             {streaming && <span className="caret" />}
           </div>
-        ) : (
+        ) : showActiveTurn ? (
           <div className="empty-answer">
             {streaming
               ? "Думаю…"
               : pending
                 ? "Подтверди действие в карточке ниже, и ассистент продолжит."
-                : "Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное."}
+                : "Думаю…"}
           </div>
-        )}
+        ) : history.length === 0 && !error ? (
+          <div className="empty-answer">
+            Спроси про свои заметки или планы — ассистент сам найдёт, изменит или создаст нужное.
+          </div>
+        ) : null}
         {error && <div className="banner banner-error">{error}</div>}
       </div>
 

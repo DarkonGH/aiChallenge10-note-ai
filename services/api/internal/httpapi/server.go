@@ -85,6 +85,11 @@ func (a *API) Router() http.Handler {
 
 			r.Post("/ask", a.ask)
 			r.Post("/ask/confirm", a.confirmAsk)
+
+			r.Get("/conversations", a.listConversations)
+			r.Post("/conversations", a.createConversation)
+			r.Get("/conversations/{id}", a.getConversation)
+			r.Delete("/conversations/{id}", a.deleteConversation)
 		})
 	})
 	return r

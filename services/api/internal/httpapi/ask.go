@@ -20,8 +20,9 @@ const maxAgentSteps = 6
 const actionTTL = 10 * time.Minute
 
 type askRequest struct {
-	Question string  `json:"question"`
-	NoteIDs  []int64 `json:"note_ids"`
+	Question       string  `json:"question"`
+	NoteIDs        []int64 `json:"note_ids"`
+	ConversationID int64   `json:"conversation_id"`
 }
 
 type confirmRequest struct {
@@ -79,6 +80,45 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := userIDFrom(r.Context())
+	var (
+		conv store.Conversation
+		err  error
+	)
+	if req.ConversationID > 0 {
+		conv, err = a.store.GetConversation(r.Context(), userID, req.ConversationID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "conversation not found")
+			return
+		}
+		if err != nil {
+			a.log.Error("get conversation for ask", "err", err)
+			writeErr(w, http.StatusInternalServerError, "cannot load conversation")
+			return
+		}
+		if err := a.store.CancelConversationPendingActions(r.Context(), userID, conv.ID); err != nil {
+			a.log.Warn("cancel stale pending actions", "conversation_id", conv.ID, "err", err)
+		}
+	} else {
+		conv, err = a.store.CreateConversation(r.Context(), userID, conversationTitle(req.Question))
+		if err != nil {
+			a.log.Error("create conversation for ask", "err", err)
+			writeErr(w, http.StatusInternalServerError, "cannot create conversation")
+			return
+		}
+	}
+
+	loc := a.location("")
+	now := time.Now()
+	messages := []llm.Message{{Role: "system", Content: a.agentSystemPrompt(loc, now)}}
+	messages = append(messages, a.conversationHistory(r.Context(), userID, conv.ID)...)
+	userMsg := llm.Message{Role: "user", Content: req.Question}
+	if _, err := a.store.AppendConversationMessage(r.Context(), userID, conv.ID, userMsg.Role, userMsg.Content, "", ""); err != nil {
+		a.log.Error("append user message", "conversation_id", conv.ID, "err", err)
+		writeErr(w, http.StatusInternalServerError, "cannot save message")
+		return
+	}
+	messages = append(messages, userMsg)
+
 	counts := a.agentCounts(r.Context(), userID)
 	sse, ok := startSSE(w)
 	if !ok {
@@ -86,26 +126,21 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := sse.send("context", map[string]any{
-		"note_ids": []int64{},
-		"notes":    counts.notes,
-		"plans":    counts.plans,
-		"model":    a.cfg.LLMModel,
+		"conversation_id": conv.ID,
+		"note_ids":        []int64{},
+		"notes":           counts.notes,
+		"plans":           counts.plans,
+		"model":           a.cfg.LLMModel,
 	}); err != nil {
 		return
 	}
 
-	loc := a.location("")
-	now := time.Now()
-	messages := []llm.Message{
-		{Role: "system", Content: a.agentSystemPrompt(loc, now)},
-		{Role: "user", Content: req.Question},
-	}
 	runID := telemetry.NewRunID()
 	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
 	defer cancel()
 	ctx = telemetry.WithRunID(ctx, runID)
 	ctx = telemetry.WithKind(ctx, "ask")
-	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
+	a.runAgent(ctx, sse, userID, conv.ID, messages, counts, time.Now())
 }
 
 func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +176,24 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal([]byte(action.Messages), &messages); err != nil {
 		a.log.Error("decode action messages", "err", err)
 		writeErr(w, http.StatusInternalServerError, "cannot restore conversation")
+		return
+	}
+	convID := action.ConversationID
+	if convID <= 0 {
+		conv, err := a.store.CreateConversation(r.Context(), userID, "Диалог")
+		if err != nil {
+			a.log.Error("create conversation for pending action", "err", err)
+			writeErr(w, http.StatusInternalServerError, "cannot restore conversation")
+			return
+		}
+		convID = conv.ID
+	} else if _, err := a.store.GetConversation(r.Context(), userID, convID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "conversation not found")
+		} else {
+			a.log.Error("get conversation for confirm", "err", err)
+			writeErr(w, http.StatusInternalServerError, "cannot restore conversation")
+		}
 		return
 	}
 
@@ -190,10 +243,12 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		return
 	}
-	messages = append(messages, llm.Message{Role: "tool", ToolCallID: action.CallID, Content: string(content)})
+	toolMsg := llm.Message{Role: "tool", ToolCallID: action.CallID, Content: string(content)}
+	messages = append(messages, toolMsg)
+	a.persistConversationMessage(ctx, userID, convID, toolMsg)
 
-	counts := a.agentCounts(r.Context(), userID)
-	a.runAgent(ctx, sse, userID, messages, counts, time.Now())
+	counts := a.agentCounts(ctx, userID)
+	a.runAgent(ctx, sse, userID, convID, messages, counts, time.Now())
 }
 
 func (a *API) observeToolCall(ctx context.Context, tool, outcome string) {
@@ -203,7 +258,7 @@ func (a *API) observeToolCall(ctx context.Context, tool, outcome string) {
 	}
 }
 
-func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messages []llm.Message, counts agentCounts, start time.Time) {
+func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID, conversationID int64, messages []llm.Message, counts agentCounts, start time.Time) {
 	outcome := "cancelled"
 	defer func() {
 		a.metrics.ObserveAsk(outcome, time.Since(start))
@@ -227,6 +282,11 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 			return
 		}
 		if len(result.ToolCalls) == 0 {
+			finalMsg := llm.Message{Role: "assistant", Content: result.Content}
+			if strings.TrimSpace(finalMsg.Content) != "" {
+				messages = append(messages, finalMsg)
+				a.persistConversationMessage(ctx, userID, conversationID, finalMsg)
+			}
 			outcome = "done"
 			_ = sse.send("done", map[string]any{
 				"elapsed_ms": time.Since(start).Milliseconds(),
@@ -243,11 +303,13 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 		if args == "" {
 			args = "{}"
 		}
-		messages = append(messages, llm.Message{
+		assistantMsg := llm.Message{
 			Role:      "assistant",
 			Content:   result.Content,
 			ToolCalls: []llm.ToolCall{call},
-		})
+		}
+		messages = append(messages, assistantMsg)
+		a.persistConversationMessage(ctx, userID, conversationID, assistantMsg)
 		_ = sse.send("tool_call", map[string]any{
 			"id":        call.ID,
 			"name":      name,
@@ -256,7 +318,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 
 		if !json.Valid([]byte(args)) {
 			a.observeToolCall(ctx, name, "invalid_arguments")
-			if err := a.sendToolError(sse, &messages, call.ID, name, "arguments must be valid JSON"); err != nil {
+			if err := a.sendToolError(ctx, sse, userID, conversationID, &messages, call.ID, name, "arguments must be valid JSON"); err != nil {
 				return
 			}
 			continue
@@ -269,7 +331,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 				_ = sse.send("error", map[string]string{"message": "cannot save conversation"})
 				return
 			}
-			action, err := a.store.CreatePendingAction(ctx, userID, name, args, summary, call.ID, string(encoded), actionTTL)
+			action, err := a.store.CreatePendingAction(ctx, userID, conversationID, name, args, summary, call.ID, string(encoded), actionTTL)
 			if err != nil {
 				outcome = "error"
 				a.observeToolCall(ctx, name, "error")
@@ -312,13 +374,15 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID int64, messag
 		}); err != nil {
 			return
 		}
-		messages = append(messages, llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(content)})
+		toolMsg := llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(content)}
+		messages = append(messages, toolMsg)
+		a.persistConversationMessage(ctx, userID, conversationID, toolMsg)
 	}
 	outcome = "error"
 	_ = sse.send("error", map[string]string{"message": "agent stopped after too many steps"})
 }
 
-func (a *API) sendToolError(sse *sseWriter, messages *[]llm.Message, callID, name, message string) error {
+func (a *API) sendToolError(ctx context.Context, sse *sseWriter, userID, conversationID int64, messages *[]llm.Message, callID, name, message string) error {
 	content, _ := json.Marshal(map[string]string{"error": message})
 	if err := sse.send("tool_result", map[string]any{
 		"id":     callID,
@@ -328,7 +392,9 @@ func (a *API) sendToolError(sse *sseWriter, messages *[]llm.Message, callID, nam
 	}); err != nil {
 		return err
 	}
-	*messages = append(*messages, llm.Message{Role: "tool", ToolCallID: callID, Content: string(content)})
+	toolMsg := llm.Message{Role: "tool", ToolCallID: callID, Content: string(content)}
+	*messages = append(*messages, toolMsg)
+	a.persistConversationMessage(ctx, userID, conversationID, toolMsg)
 	return nil
 }
 
