@@ -11,6 +11,8 @@ import (
 // Config contains observer settings coming from environment variables.
 type Config struct {
 	APIURL             string
+	HealthURL          string
+	NginxURL           string
 	Token              string
 	DBPath             string
 	VKAPIToken         string
@@ -27,12 +29,16 @@ type Config struct {
 	DefaultBudgetUSD   float64
 	LLMTimeout         time.Duration
 	MonitorTimeout     time.Duration
+	HealthTimeout      time.Duration
 }
 
 // LoadConfig reads observer configuration from the environment.
 func LoadConfig() Config {
+	apiURL := envString("OBSERVER_API_URL", "http://127.0.0.1:8080")
 	return Config{
-		APIURL:             envString("OBSERVER_API_URL", "http://127.0.0.1:8080"),
+		APIURL:             apiURL,
+		HealthURL:          envString("OBSERVER_HEALTH_URL", strings.TrimRight(apiURL, "/")+"/healthz"),
+		NginxURL:           envString("OBSERVER_NGINX_URL", ""),
 		Token:              os.Getenv("OBSERVER_TOKEN"),
 		DBPath:             envString("OBSERVER_DB", "observer.db"),
 		VKAPIToken:         os.Getenv("VK_GROUP_TOKEN"),
@@ -49,6 +55,7 @@ func LoadConfig() Config {
 		DefaultBudgetUSD:   envFloat("OBSERVER_DEFAULT_BUDGET_USD", 1.0),
 		LLMTimeout:         time.Duration(envInt("OBSERVER_LLM_TIMEOUT_SECONDS", 90)) * time.Second,
 		MonitorTimeout:     10 * time.Second,
+		HealthTimeout:      5 * time.Second,
 	}
 }
 
