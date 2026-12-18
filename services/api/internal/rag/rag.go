@@ -16,6 +16,7 @@ import (
 	"noteai/internal/metrics"
 	"noteai/internal/search"
 	"noteai/internal/store"
+	"noteai/internal/telemetry"
 )
 
 const (
@@ -50,6 +51,7 @@ func (s *Service) IndexNote(ctx context.Context, userID int64, note store.Note) 
 }
 
 func (s *Service) indexNote(ctx context.Context, userID int64, note store.Note) error {
+	ctx = telemetry.WithKind(ctx, "embedding_index")
 	texts := ChunkNote(note)
 	if len(texts) == 0 {
 		return s.store.ReplaceNoteChunks(ctx, userID, note.ID, nil)
@@ -136,7 +138,7 @@ func (s *Service) searchNotes(ctx context.Context, userID int64, query, tag stri
 		}
 	}
 
-	vecs, err := s.embed.Embed(ctx, []string{query})
+	vecs, err := s.embed.Embed(telemetry.WithKind(ctx, "embedding_query"), []string{query})
 	if err != nil {
 		return nil, fmt.Errorf("embed query: %w", err)
 	}

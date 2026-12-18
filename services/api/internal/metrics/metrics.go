@@ -36,8 +36,16 @@ type Metrics struct {
 
 	LLMRequests       *prometheus.CounterVec
 	LLMDuration       *prometheus.HistogramVec
+	LLMTokens         *prometheus.CounterVec
+	LLMCost           *prometheus.CounterVec
+	LLMRetries        *prometheus.CounterVec
+	LLMErrors         *prometheus.CounterVec
 	EmbeddingRequests *prometheus.CounterVec
 	EmbeddingDuration *prometheus.HistogramVec
+	EmbeddingTokens   *prometheus.CounterVec
+	EmbeddingCost     *prometheus.CounterVec
+	EmbeddingRetries  *prometheus.CounterVec
+	EmbeddingErrors   *prometheus.CounterVec
 	RAGSearch         *prometheus.CounterVec
 	RAGIndex          *prometheus.CounterVec
 	RAGSearchDuration prometheus.Histogram
@@ -92,6 +100,22 @@ func New() *Metrics {
 			Help:    "LLM streaming request duration in seconds.",
 			Buckets: askBuckets,
 		}, []string{"model"}),
+		LLMTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_llm_tokens_total",
+			Help: "LLM tokens by model and type (prompt/completion).",
+		}, []string{"model", "type"}),
+		LLMCost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_llm_cost_usd_total",
+			Help: "Estimated LLM cost in USD by model.",
+		}, []string{"model"}),
+		LLMRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_llm_retries_total",
+			Help: "LLM retry attempts by model and reason.",
+		}, []string{"model", "reason"}),
+		LLMErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_llm_errors_total",
+			Help: "LLM failed requests by model and outcome.",
+		}, []string{"model", "outcome"}),
 		EmbeddingRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "noteai_embedding_requests_total",
 			Help: "Embeddings requests by model and outcome.",
@@ -101,6 +125,22 @@ func New() *Metrics {
 			Help:    "Embeddings request duration in seconds.",
 			Buckets: askBuckets,
 		}, []string{"model"}),
+		EmbeddingTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_embedding_tokens_total",
+			Help: "Embedding tokens by model.",
+		}, []string{"model"}),
+		EmbeddingCost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_embedding_cost_usd_total",
+			Help: "Estimated embedding cost in USD by model.",
+		}, []string{"model"}),
+		EmbeddingRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_embedding_retries_total",
+			Help: "Embedding retry attempts by model and reason.",
+		}, []string{"model", "reason"}),
+		EmbeddingErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_embedding_errors_total",
+			Help: "Embedding failed requests by model and outcome.",
+		}, []string{"model", "outcome"}),
 		RAGSearch: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "noteai_rag_search_total",
 			Help: "RAG search operations by outcome.",
@@ -129,8 +169,16 @@ func New() *Metrics {
 		m.PendingActions,
 		m.LLMRequests,
 		m.LLMDuration,
+		m.LLMTokens,
+		m.LLMCost,
+		m.LLMRetries,
+		m.LLMErrors,
 		m.EmbeddingRequests,
 		m.EmbeddingDuration,
+		m.EmbeddingTokens,
+		m.EmbeddingCost,
+		m.EmbeddingRetries,
+		m.EmbeddingErrors,
 		m.RAGSearch,
 		m.RAGIndex,
 		m.RAGSearchDuration,
@@ -187,6 +235,75 @@ func (m *Metrics) ObserveLLM(model string, err error, elapsed time.Duration) {
 	outcome := Outcome(err)
 	m.LLMRequests.WithLabelValues(model, outcome).Inc()
 	m.LLMDuration.WithLabelValues(model).Observe(elapsed.Seconds())
+}
+
+// ObserveLLMTokens records prompt and completion token counts.
+func (m *Metrics) ObserveLLMTokens(model string, prompt, completion int) {
+	if m == nil {
+		return
+	}
+	if prompt > 0 {
+		m.LLMTokens.WithLabelValues(model, "prompt").Add(float64(prompt))
+	}
+	if completion > 0 {
+		m.LLMTokens.WithLabelValues(model, "completion").Add(float64(completion))
+	}
+}
+
+// ObserveLLMCost records estimated request cost in USD.
+func (m *Metrics) ObserveLLMCost(model string, cost float64) {
+	if m == nil || cost <= 0 {
+		return
+	}
+	m.LLMCost.WithLabelValues(model).Add(cost)
+}
+
+// ObserveLLMRetry records a retry attempt.
+func (m *Metrics) ObserveLLMRetry(model, reason string) {
+	if m == nil {
+		return
+	}
+	m.LLMRetries.WithLabelValues(model, reason).Inc()
+}
+
+// ObserveLLMError records a failed LLM request.
+func (m *Metrics) ObserveLLMError(model, outcome string) {
+	if m == nil {
+		return
+	}
+	m.LLMErrors.WithLabelValues(model, outcome).Inc()
+}
+
+// ObserveEmbeddingTokens records embedding token usage.
+func (m *Metrics) ObserveEmbeddingTokens(model string, tokens int) {
+	if m == nil || tokens <= 0 {
+		return
+	}
+	m.EmbeddingTokens.WithLabelValues(model).Add(float64(tokens))
+}
+
+// ObserveEmbeddingCost records estimated embedding cost.
+func (m *Metrics) ObserveEmbeddingCost(model string, cost float64) {
+	if m == nil || cost <= 0 {
+		return
+	}
+	m.EmbeddingCost.WithLabelValues(model).Add(cost)
+}
+
+// ObserveEmbeddingRetry records an embedding retry attempt.
+func (m *Metrics) ObserveEmbeddingRetry(model, reason string) {
+	if m == nil {
+		return
+	}
+	m.EmbeddingRetries.WithLabelValues(model, reason).Inc()
+}
+
+// ObserveEmbeddingError records a failed embedding request.
+func (m *Metrics) ObserveEmbeddingError(model, outcome string) {
+	if m == nil {
+		return
+	}
+	m.EmbeddingErrors.WithLabelValues(model, outcome).Inc()
 }
 
 // ObserveEmbedding records one embeddings request.

@@ -16,6 +16,9 @@ services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-к�
   internal/httpapi/      роутер, middleware, заметки, планы, разбор фраз, ask-агент, /metrics
   internal/llm/          OpenAI-совместимый стриминговый клиент (текст + tool_calls)
   internal/metrics/      Prometheus-коллекторы, HTTP-middleware, /metrics
+  internal/telemetry/    токены/стоимость/ретраи модельных запросов (model_calls)
+  internal/monitor/      контракт внутреннего API мониторинга
+  internal/observer/     агент-наблюдатель, VK Long Poll, расписание/алерты
   internal/planner/      эвристический разбор дат и извлечение JSON от LLM
   internal/search/       ранжирование заметок
   internal/store/        SQLite: пользователи, заметки, планы, pending_actions, note_chunks, миграции
@@ -29,7 +32,8 @@ deploy/                  build-release.sh (релизный архив web + Go 
     templates/           note-ai.env.j2, note-ai.service.j2,
                          nginx.conf.j2, nginx-limits.conf.j2,
                          victoriametrics.*, node-exporter.service.j2,
-                         grafana.ini.j2, grafana.env.j2, grafana.service.j2
+                         grafana.ini.j2, grafana.env.j2, grafana.service.j2,
+                         observer.env.j2, note-ai-observer.service.j2
     files/               note-ai-dashboard.json, grafana-datasource.yml,
                          grafana-dashboards.yml
 .github/workflows/       ci.yml (тесты/сборка + артефакты),

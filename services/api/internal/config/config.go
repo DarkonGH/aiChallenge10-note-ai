@@ -32,6 +32,14 @@ type Config struct {
 	RegistrationCode string
 	// DefaultTimezone is used to resolve relative dates in plans.
 	DefaultTimezone string
+	// ObserverToken protects the internal monitoring API.
+	ObserverToken string
+	// VMBaseURL is the VictoriaMetrics base URL used by the monitoring API.
+	VMBaseURL string
+	// Prices per 1M tokens used to estimate model request costs (USD).
+	LLMInputPricePer1M  float64
+	LLMOutputPricePer1M float64
+	EmbeddingPricePer1M float64
 }
 
 // Load reads the configuration from environment variables and applies defaults
@@ -67,7 +75,20 @@ func Load() Config {
 		Registration:          normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
 		RegistrationCode:      os.Getenv("NOTEAI_REGISTRATION_CODE"),
 		DefaultTimezone:       env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
+		ObserverToken:         os.Getenv("NOTEAI_OBSERVER_TOKEN"),
+		VMBaseURL:             trimSlash(env("VM_BASE_URL", "http://127.0.0.1:8428")),
+		LLMInputPricePer1M:    envFloat("LLM_INPUT_PRICE_PER_1M", 0.28),
+		LLMOutputPricePer1M:   envFloat("LLM_OUTPUT_PRICE_PER_1M", 0.42),
+		EmbeddingPricePer1M:   envFloat("EMBEDDING_PRICE_PER_1M", 0.02),
 	}
+}
+
+func envFloat(key string, fallback float64) float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64)
+	if err != nil || v < 0 {
+		return fallback
+	}
+	return v
 }
 
 func normalizeRegistration(v string) string {

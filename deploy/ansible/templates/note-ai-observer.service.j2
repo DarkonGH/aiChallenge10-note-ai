@@ -1,0 +1,23 @@
+[Unit]
+Description=Note AI observer agent (VK and monitoring)
+After=network-online.target note-ai.service
+Wants=network-online.target
+
+[Service]
+User=noteai
+Group=noteai
+WorkingDirectory=/var/lib/note-ai-observer
+EnvironmentFile=/opt/note-ai/.env
+EnvironmentFile=/etc/note-ai-observer/observer.env
+ExecStart=/opt/note-ai/noteai-observer
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/note-ai-observer
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -46,11 +46,17 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NOTEAI_REGISTRATION_CODE: ${{ secrets.NOTEAI_REGISTRATION_CODE }}
           GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+          VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
+          VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+          VK_ADMIN_USER_ID: ${{ secrets.VK_ADMIN_USER_ID }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_EXTRA_HEADERS: ${{ vars.LLM_EXTRA_HEADERS }}
           EMBEDDING_BASE_URL: ${{ vars.EMBEDDING_BASE_URL || vars.LLM_BASE_URL }}
           EMBEDDING_MODEL: ${{ vars.EMBEDDING_MODEL || 'opencode-go/qwen3-embedding-8b' }}
+          LLM_INPUT_PRICE_PER_1M: ${{ vars.LLM_INPUT_PRICE_PER_1M }}
+          LLM_OUTPUT_PRICE_PER_1M: ${{ vars.LLM_OUTPUT_PRICE_PER_1M }}
+          EMBEDDING_PRICE_PER_1M: ${{ vars.EMBEDDING_PRICE_PER_1M }}
         run: |
           ANSIBLE_CONFIG=deploy/ansible/ansible.cfg ansible-playbook \
             -i "$VPS_HOST," \

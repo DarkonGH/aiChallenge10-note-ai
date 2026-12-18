@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"noteai/internal/metrics"
+	"noteai/internal/telemetry"
 )
 
 // Message is one chat message. Assistant messages may carry tool calls and
@@ -59,6 +60,17 @@ type ChatResult struct {
 	Content      string
 	ToolCalls    []ToolCall
 	FinishReason string
+	Usage        telemetry.Usage
+	Attempts     int
+}
+
+type httpError struct {
+	Status int
+	Body   string
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("llm http %d: %s", e.Status, e.Body)
 }
 
 // Client is an OpenAI-compatible streaming client.
@@ -71,6 +83,7 @@ type Client struct {
 	Extra   map[string]string
 	HTTP    *http.Client
 	Metrics *metrics.Metrics
+	Tracker *telemetry.Tracker
 }
 
 // New builds a client for the given endpoint.
@@ -83,12 +96,17 @@ func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
 	}
 }
 
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type chatRequest struct {
-	Model       string    `json:"model"`
-	Messages    []Message `json:"messages"`
-	Tools       []Tool    `json:"tools,omitempty"`
-	Stream      bool      `json:"stream"`
-	Temperature float64   `json:"temperature"`
+	Model         string         `json:"model"`
+	Messages      []Message      `json:"messages"`
+	Tools         []Tool         `json:"tools,omitempty"`
+	Stream        bool           `json:"stream"`
+	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+	Temperature   float64        `json:"temperature"`
 }
 
 type streamToolCall struct {
@@ -102,6 +120,11 @@ type streamToolCall struct {
 }
 
 type streamChunk struct {
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
 	Choices []struct {
 		Delta struct {
 			Content   string           `json:"content"`
@@ -128,19 +151,124 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 // onDelta while tool call arguments are collected until the turn finishes.
 func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (result *ChatResult, err error) {
 	start := time.Now()
-	defer func() {
-		c.Metrics.ObserveLLM(c.Model, err, time.Since(start))
-	}()
-	return c.streamChat(ctx, messages, tools, onDelta)
+	const maxAttempts = 2
+	var attempts int
+	for {
+		attempts++
+		emitted := false
+		wrapped := func(text string) error {
+			emitted = true
+			return onDelta(text)
+		}
+		result, err = c.streamChat(ctx, messages, tools, wrapped)
+		if err == nil || emitted || attempts >= maxAttempts || !retryable(err) || ctx.Err() != nil {
+			break
+		}
+		reason := retryReason(err)
+		if c.Tracker != nil {
+			c.Tracker.ObserveRetry("llm", c.Model, reason)
+		} else {
+			c.Metrics.ObserveLLMRetry(c.Model, reason)
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+			result = nil
+			goto done
+		case <-timer.C:
+		}
+	}
+done:
+	elapsed := time.Since(start)
+	var usage telemetry.Usage
+	if result != nil {
+		usage = result.Usage
+	}
+	if usage.TotalTokens == 0 {
+		usage = estimateUsage(messages, result)
+	}
+	if result != nil {
+		result.Attempts = attempts
+		result.Usage = usage
+	}
+	c.Metrics.ObserveLLM(c.Model, err, elapsed)
+	if c.Tracker != nil {
+		c.Tracker.RecordLLM(ctx, telemetry.KindFrom(ctx, "ask"), c.Model, usage, elapsed, err, attempts)
+	}
+	return result, err
+}
+
+func retryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var he *httpError
+	if errors.As(err, &he) {
+		return he.Status == 429 || he.Status >= 500
+	}
+	if strings.Contains(err.Error(), "llm error:") {
+		return false
+	}
+	return true
+}
+
+func retryReason(err error) string {
+	var he *httpError
+	if errors.As(err, &he) {
+		if he.Status == 429 {
+			return "http_429"
+		}
+		if he.Status >= 500 {
+			return "http_5xx"
+		}
+		return "http"
+	}
+	return "network"
+}
+
+func estimateUsage(messages []Message, result *ChatResult) telemetry.Usage {
+	chars := 0
+	for _, m := range messages {
+		chars += len([]rune(m.Content)) + len([]rune(m.Role))
+		for _, tc := range m.ToolCalls {
+			chars += len([]rune(tc.Function.Name)) + len([]rune(tc.Function.Arguments))
+		}
+	}
+	prompt := chars / 4
+	if prompt < 1 && chars > 0 {
+		prompt = 1
+	}
+	completion := 0
+	if result != nil {
+		completion = len([]rune(result.Content)) / 4
+		for _, tc := range result.ToolCalls {
+			completion += (len([]rune(tc.Function.Name)) + len([]rune(tc.Function.Arguments))) / 4
+		}
+		if completion < 1 && (result.Content != "" || len(result.ToolCalls) > 0) {
+			completion = 1
+		}
+	}
+	if prompt == 0 && completion == 0 {
+		return telemetry.Usage{}
+	}
+	return telemetry.Usage{
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
+		TotalTokens:      prompt + completion,
+		Estimated:        true,
+	}
 }
 
 func (c *Client) streamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (*ChatResult, error) {
 	body, err := json.Marshal(chatRequest{
-		Model:       c.Model,
-		Messages:    messages,
-		Tools:       tools,
-		Stream:      true,
-		Temperature: 0.3,
+		Model:         c.Model,
+		Messages:      messages,
+		Tools:         tools,
+		Stream:        true,
+		StreamOptions: &streamOptions{IncludeUsage: true},
+		Temperature:   0.3,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
@@ -171,7 +299,7 @@ func (c *Client) streamChat(ctx context.Context, messages []Message, tools []Too
 
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+		return nil, &httpError{Status: resp.StatusCode, Body: strings.TrimSpace(string(snippet))}
 	}
 
 	type accum struct {
@@ -226,6 +354,13 @@ func (c *Client) streamChat(ctx context.Context, messages []Message, tools []Too
 		}
 		if chunk.Error != nil {
 			return nil, fmt.Errorf("llm error: %s", chunk.Error.Message)
+		}
+		if chunk.Usage != nil {
+			result.Usage = telemetry.Usage{
+				PromptTokens:     chunk.Usage.PromptTokens,
+				CompletionTokens: chunk.Usage.CompletionTokens,
+				TotalTokens:      chunk.Usage.TotalTokens,
+			}
 		}
 		if len(chunk.Choices) == 0 {
 			continue

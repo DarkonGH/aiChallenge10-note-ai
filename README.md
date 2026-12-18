@@ -356,11 +356,17 @@ Ansible с тегами `provision,release`: идемпотентно приво
 | Secret | `EXPO_TOKEN` | токен expo.dev для сборки APK в `mobile-release.yml` |
 | Secret | `NOTEAI_DOMAIN` | домен для nginx, certbot и healthcheck (`87-247-142-229.sslip.io`) |
 | Secret | `GRAFANA_ADMIN_PASSWORD` | пароль администратора Grafana (`admin`), пишется только в `/etc/grafana/grafana.env` (0600) |
+| Secret | `VK_GROUP_TOKEN` | токен сообщества VK с правами сообщений и Long Poll (для observer-бота) |
+| Secret | `VK_GROUP_ID` | id сообщества VK |
+| Secret | `VK_ADMIN_USER_ID` | id пользователя VK, которому разрешено общаться с observer-ботом |
 | Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
 | Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
 | Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
 | Variable | `EMBEDDING_BASE_URL` | необязательно; по умолчанию `LLM_BASE_URL` |
 | Variable | `EMBEDDING_MODEL` | необязательно; по умолчанию `opencode-go/qwen3-embedding-8b` |
+| Variable | `LLM_INPUT_PRICE_PER_1M` | необязательно; оценка цены input-токенов, по умолчанию `0.28` USD/1M |
+| Variable | `LLM_OUTPUT_PRICE_PER_1M` | необязательно; оценка цены output-токенов, по умолчанию `0.42` USD/1M |
+| Variable | `EMBEDDING_PRICE_PER_1M` | необязательно; оценка цены эмбеддингов, по умолчанию `0.02` USD/1M |
 
 Ключ облачной модели и остальные переменные живут только в
 `/opt/note-ai/.env` на VPS; в репозитории их нет (проверяется по истории git).
@@ -378,9 +384,9 @@ HTTPS — сертификат Let's Encrypt (webroot, автопродлени�
   `Permissions-Policy`, CSP и HSTS;
 - `limit_req` по IP: `5r/m` на `/api/v1/auth/login|register`, `20r/m` на
   `/api/v1/plans/parse`, ответ при превышении — `429`;
-- `/metrics` приложения снаружи закрыт (`404` в nginx), его скрейпит только
-  локальная VictoriaMetrics; порты `8428`, `9100`, `3000` слушают только
-  `127.0.0.1`.
+- `/metrics` и внутренний API мониторинга `/api/v1/monitor/*` снаружи закрыты
+  (`404` в nginx), их использует только локальный observer; порты `8428`,
+  `9100`, `3000` слушают только `127.0.0.1`.
 
 ### Мониторинг
 
@@ -390,8 +396,13 @@ HTTPS — сертификат Let's Encrypt (webroot, автопродлени�
 - **Приложение** отдаёт Prometheus-метрики на `GET /metrics` локально
   (`127.0.0.1:8080`): HTTP-запросы/ошибки/задержки по маршрутам, запуски
   ИИ-агента и стриминговые дельты, вызовы инструментов, подтверждения,
-  pending-действия, запросы к LLM и эмбеддингам, RAG-поиск/индексация,
-  Go/process-метрики;
+  pending-действия, запросы к LLM и эмбеддингам, **токены, оценка стоимости,
+  ретраи и ошибки по моделям**, RAG-поиск/индексация, Go/process-метрики.
+  Каждый запрос к модели (LLM/эмбеддинги) сохраняется в SQLite `model_calls`
+  (токены, стоимость, длительность, исход, число попыток, `run_id`), вызовы
+  инструментов — в `tool_calls`. Usage берётся из `stream_options.include_usage`,
+  при отсутствии usage токены оцениваются по символам (флаг `estimated`);
+  тарифы задаются переменными `*_PRICE_PER_1M`;
 - **VictoriaMetrics single-node** (`deploy/ansible/templates/victoriametrics.*.j2`)
   слушает `127.0.0.1:8428`, скрейпит `note-ai /metrics` и `node_exporter`
   каждые 15 секунд, хранит данные 7 дней (`-retentionPeriod=7d`) и не
@@ -400,13 +411,28 @@ HTTPS — сертификат Let's Encrypt (webroot, автопродлени�
 - **Grafana 13.4** слушает `127.0.0.1:3000` и доступна по HTTPS на
   `https://<домен>/grafana/` (вход `admin` / пароль из секрета
   `GRAFANA_ADMIN_PASSWORD`), с провижинингом datasource `VictoriaMetrics` и
-  дашбордом **Note AI / AI-агент** (20 панелей: доступность сервисов,
-  маршруты HTTP, агент, инструменты, подтверждения, LLM, RAG, CPU/RAM/диск VPS,
-  память процесса API). Аналитика и проверка обновлений Grafana отключены.
-
-Алертинга пока нет по договорённости; при необходимости добавляется
-`vmalert` или правила Grafana отдельным шагом. Метрики и дашборд не содержат
-секретов и PII: только агрегированные счётчики и гистограммы.
+  дашбордом **Note AI / AI-агент** (24 панели: доступность сервисов,
+  маршруты HTTP, агент, инструменты, подтверждения, LLM, токены, расход,
+  ретраи, ошибки, RAG, CPU/RAM/диск VPS, память процесса API). Аналитика и
+  проверка обновлений Grafana отключены;
+- **observer-агент** (`noteai-observer`, systemd `note-ai-observer.service`)
+  ходит в внутренний API `/api/v1/monitor/*` (overview, requests, tools,
+  metrics) с токеном `NOTEAI_OBSERVER_TOKEN`/`OBSERVER_TOKEN`, который
+  генерируется на VPS один раз и хранится в `.env`/`/etc/note-ai-observer/`
+  с правами 0600. Внутренний API отдаёт сводку по `model_calls`/`tool_calls`
+  и проксирует PromQL в VictoriaMetrics; снаружи закрыт nginx (`404`).
+  Observer работает через VK Messenger (сообщество + Long Poll, исходящий
+  HTTPS к `api.vk.com`, без публичного вебхука) — секреты `VK_GROUP_TOKEN`,
+  `VK_GROUP_ID`, `VK_ADMIN_USER_ID`; отвечает только администратору.
+  Командами в чате можно менять расписание и бюджет: «присылай раз в 3 часа»,
+  «каждые 30 минут», «отключи отчёты», «включи отчёты», «бюджет 2 доллара»,
+  «покажи настройки», «пришли отчёт сейчас»; остальные вопросы уходят
+  LLM-агенту с инструментами мониторинга. Настройки и состояние хранятся в
+  `/var/lib/note-ai-observer/observer.db`. По умолчанию сводка раз в 3 часа,
+  дневной бюджет `$1`; проверка ошибок (`>= 3` ошибок и доля `>= 20%` за 5 мин)
+  и бюджета идёт каждые 60 секунд, алерты с cooldown 30 мин отправляются в VK.
+  Алертинг через vmalert/Telegram не настраивался; сам observer тоже
+  использует LLM для ответов и сводок.
 
 Локальная проверка метрик:
 
@@ -437,9 +463,14 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
 - В истории заметок нет версионирования и совместного доступа — у каждого
   пользователя свои заметки и планы.
 - SQLite и один процесс API: для личного сервиса этого достаточно.
-- Мониторинг работает на том же VPS 1 vCPU / 1 ГБ RAM (VictoriaMetrics,
-  Grafana, node_exporter в systemd с MemoryMax); retention метрик — 7 дней,
-  алертов и vmalert пока нет. Grafana хранит свой SQLite в `/var/lib/grafana`.
+- Мониторинг и observer работают на том же VPS 1 vCPU / 1 ГБ RAM
+  (VictoriaMetrics, Grafana, node_exporter, note-ai-observer в systemd с
+  MemoryMax); retention метрик — 7 дней. Grafana хранит свой SQLite в
+  `/var/lib/grafana`, observer — в `/var/lib/note-ai-observer/observer.db`.
+  Доставка сводок/алертов требует заполнить VK-секреты; без них observer
+  работает в log-only режиме. Стоимость — оценка по настроенным тарифам,
+  а не биллинг провайдера; observer-запросы к LLM в общие метрики
+  `model_calls` не пишутся.
 
 ## Результаты Дня 31
 

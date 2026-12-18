@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Собирает релиз Note AI: Linux-бинарник API + статика веба в один архив.
+# Собирает релиз Note AI: Linux-бинарники API и observer + статика веба в один архив.
 # Используется в GitHub Actions: build-release.yml (deploy.yml / provision.yml).
 #
 #   deploy/build-release.sh [output.tgz]
@@ -30,11 +30,13 @@ trap 'rm -rf "$STAGE"' EXIT
 chmod 755 "$STAGE"
 mkdir -p "$STAGE/web"
 
-echo "release: building API (linux/amd64)"
+echo "release: building API and observer (linux/amd64)"
 (
 	cd services/api
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 		go build -trimpath -ldflags="-s -w" -o "$STAGE/note-ai" ./cmd/server
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+		go build -trimpath -ldflags="-s -w" -o "$STAGE/noteai-observer" ./cmd/observer
 )
 
 cp -R apps/web/dist/. "$STAGE/web/"
