@@ -109,7 +109,10 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   и низкокардинальными метками (без user_id/URL с id/токенов). `/metrics`
   доступен только локально; nginx отдаёт снаружи `404`. Стек —
   VictoriaMetrics + node_exporter + Grafana, разворачивается Ansible в теге
-  `provision`; алертов/vmalert пока нет.
+  `provision`; алертов/vmalert пока нет. Observer проверяет доступность
+  note-ai напрямую через `OBSERVER_HEALTH_URL` (не через monitor API), шлёт
+  VK-алерт при падении и сообщение о восстановлении, а в простое не вызывает
+  LLM/инструменты; состояние `service_down_since` хранится в `observer.db`.
 
 ## Особенности окружения
 

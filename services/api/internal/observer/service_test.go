@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -125,6 +126,10 @@ func TestAlertsAreSentAndDeduplicated(t *testing.T) {
 	defer st.Close()
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if r.URL.Path != "/api/v1/monitor/overview" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -136,6 +141,8 @@ func TestAlertsAreSentAndDeduplicated(t *testing.T) {
 
 	cfg := Config{
 		APIURL:             fake.URL,
+		HealthURL:          fake.URL + "/healthz",
+		HealthTimeout:      time.Second,
 		Token:              "obs",
 		Timezone:           "Europe/Moscow",
 		AlertWindow:        5 * time.Minute,
@@ -166,5 +173,121 @@ func TestAlertsAreSentAndDeduplicated(t *testing.T) {
 	svc.checkAlerts(context.Background(), now.Add(5*time.Minute), settings)
 	if v, _ := st.State("budget_alert_date", ""); v != "2026-12-17" {
 		t.Fatalf("budget alert date changed: %q", v)
+	}
+}
+
+func TestOutageAlertAndRecoveryWithoutMonitorAPI(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "observer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var (
+		mu            sync.Mutex
+		healthy       = false
+		overviewCalls int
+		vkMessages    []string
+	)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			mu.Lock()
+			ok := healthy
+			mu.Unlock()
+			if !ok {
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/monitor/overview":
+			mu.Lock()
+			overviewCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"requests":0,"errors":0,"error_rate":0,"retries":0,"cost_usd":0,"tokens":{"prompt":0,"completion":0,"total":0},"avg_duration_ms":0,"p95_duration_ms":0}`))
+		case "/messages.send":
+			_ = r.ParseForm()
+			mu.Lock()
+			vkMessages = append(vkMessages, r.Form.Get("message"))
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"response":1}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	cfg := Config{
+		APIURL:             fake.URL,
+		HealthURL:          fake.URL + "/healthz",
+		HealthTimeout:      time.Second,
+		Token:              "obs",
+		VKAPIToken:         "vk-token",
+		VKGroupID:          "1",
+		VKAdminUserID:      "42",
+		VKAPIBase:          fake.URL,
+		Timezone:           "Europe/Moscow",
+		AlertWindow:        5 * time.Minute,
+		ErrorRateThreshold: 0.2,
+		MinErrors:          3,
+		AlertCooldown:      30 * time.Minute,
+		DefaultIntervalMin: 180,
+		DefaultBudgetUSD:   1.0,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	vk := NewVKClient(cfg.VKAPIToken, cfg.VKGroupID, cfg.VKAPIBase, time.Second)
+	svc := NewService(cfg, st, NewMonitorClient(fake.URL, "obs", time.Second), nil, vk, logger)
+	now := time.Date(2026, 12, 18, 18, 40, 0, 0, time.UTC)
+	settings, _ := st.LoadSettings(cfg)
+	settings.ReportsEnabled = false
+
+	// note-ai is down: alert must be sent without touching monitor API or LLM.
+	svc.checkAlerts(context.Background(), now, settings)
+	svc.checkAlerts(context.Background(), now.Add(time.Minute), settings)
+	mu.Lock()
+	if len(vkMessages) != 1 {
+		t.Fatalf("want exactly one outage alert, got %d: %v", len(vkMessages), vkMessages)
+	}
+	if !strings.Contains(vkMessages[0], "Note AI недоступен") || !strings.Contains(vkMessages[0], "health HTTP 503") {
+		t.Fatalf("bad outage alert: %q", vkMessages[0])
+	}
+	if overviewCalls != 0 {
+		t.Fatalf("monitor API called %d times while down", overviewCalls)
+	}
+	mu.Unlock()
+	if since, _ := st.State("service_down_since", ""); since == "" {
+		t.Fatal("down transition was not persisted")
+	}
+
+	// Scheduled report during the outage is short deterministic text, not an LLM essay.
+	report := svc.buildReport(context.Background(), now.Add(-time.Hour), now.Add(5*time.Minute), now.Add(5*time.Minute))
+	if !strings.Contains(report, "Note AI недоступен") || !strings.Contains(report, "уже 5 мин") {
+		t.Fatalf("bad outage report: %q", report)
+	}
+	if strings.Contains(report, "Не удалось получить метрики мониторинга") {
+		t.Fatalf("outage report should not include monitor API fallback error: %q", report)
+	}
+
+	// Service recovers: one recovery message, state cleared, monitoring resumes.
+	mu.Lock()
+	healthy = true
+	mu.Unlock()
+	svc.checkAlerts(context.Background(), now.Add(6*time.Minute), settings)
+	svc.checkAlerts(context.Background(), now.Add(7*time.Minute), settings)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(vkMessages) != 2 {
+		t.Fatalf("want outage + recovery messages, got %d: %v", len(vkMessages), vkMessages)
+	}
+	if !strings.Contains(vkMessages[1], "Note AI снова доступен") || !strings.Contains(vkMessages[1], "6 мин") {
+		t.Fatalf("bad recovery message: %q", vkMessages[1])
+	}
+	if overviewCalls == 0 {
+		t.Fatal("monitor API was not called after recovery")
+	}
+	if since, _ := st.State("service_down_since", ""); since != "" {
+		t.Fatalf("down state not cleared: %q", since)
 	}
 }
