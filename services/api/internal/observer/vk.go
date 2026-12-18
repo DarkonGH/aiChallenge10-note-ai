@@ -117,7 +117,7 @@ func (c *VKClient) Check(ctx context.Context, server, key, ts string, wait int) 
 	params.Set("key", key)
 	params.Set("ts", ts)
 	params.Set("wait", strconv.Itoa(wait))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(server, "/")+"/?"+params.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(server, "/")+"?"+params.Encode(), nil)
 	if err != nil {
 		return "", nil, 0, err
 	}
