@@ -34,6 +34,8 @@ func (a *Agent) systemPrompt(now time.Time) string {
 - Для самых дорогих или медленных запросов используй get_top_requests.
 - Для детальных вызовов инструментов используй get_tools.
 - Для системных метрик (up, CPU, память, HTTP 5xx, задержки) используй query_metrics с PromQL.
+- Доступность nginx проверяй через query_metrics: node_systemd_unit_state{job="node",name="nginx.service",state="active"}; для note-ai — node_systemd_unit_state{job="node",name="note-ai.service",state="active"} или up{job="note-ai"}.
+- Результат query_metrics содержит series с samples, min, max, first, last, changes, min_at, max_at. Если min<max или changes>0, это обязательно упомяни с временем (например min=0 у state="active" или up означает простой); нельзя говорить «ровно/без просадок», если min!=max или changes!=0.
 Всегда указывай период from/to в RFC3339, если он важен. Не выдумывай цифры: если инструмент вернул ошибку или данных нет, честно скажи об этом.
 Отвечай по-русски кратко и по делу.`, now.In(loc).Format("2006-01-02 15:04 MST"), loc.String())
 }
@@ -198,10 +200,127 @@ func (a *Agent) executeTool(ctx context.Context, name, rawArgs string) (any, err
 		if err != nil {
 			return nil, err
 		}
-		return raw, nil
+		return summarizeMetrics(raw), nil
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+type metricPoint struct {
+	Time  string  `json:"time"`
+	Value float64 `json:"value"`
+}
+
+type metricSeriesSummary struct {
+	Metric  map[string]string `json:"metric,omitempty"`
+	Samples int               `json:"samples"`
+	Min     float64           `json:"min"`
+	MinAt   string            `json:"min_at,omitempty"`
+	Max     float64           `json:"max"`
+	MaxAt   string            `json:"max_at,omitempty"`
+	First   float64           `json:"first"`
+	Last    float64           `json:"last"`
+	Changes int               `json:"changes"`
+	// Points are included for short series so the model can inspect details,
+	// while min/max/changes make outages impossible to miss even for long ones.
+	Points []metricPoint `json:"points,omitempty"`
+}
+
+type metricsSummary struct {
+	ResultType string                `json:"result_type"`
+	Series     []metricSeriesSummary `json:"series"`
+	Note       string                `json:"note,omitempty"`
+}
+
+// summarizeMetrics turns VictoriaMetrics query_range output into a compact
+// summary with explicit min/max and change timestamps. Raw JSON arrays are
+// error-prone for small models: a single 0 among sixty 1s was previously
+// overlooked, so the summary makes such dips explicit.
+func summarizeMetrics(raw json.RawMessage) any {
+	var resp struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+		Data   struct {
+			ResultType string `json:"resultType"`
+			Result     []struct {
+				Metric map[string]string `json:"metric"`
+				Values [][]any           `json:"values"`
+				Value  []any             `json:"value"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return raw
+	}
+	if resp.Status != "" && resp.Status != "success" {
+		return map[string]any{"status": resp.Status, "error": resp.Error}
+	}
+	out := metricsSummary{ResultType: resp.Data.ResultType}
+	for _, r := range resp.Data.Result {
+		series := metricSeriesSummary{Metric: r.Metric}
+		parsePoint := func(rawPoint []any) (metricPoint, bool) {
+			if len(rawPoint) < 2 {
+				return metricPoint{}, false
+			}
+			ts, ok := rawPoint[0].(float64)
+			if !ok {
+				return metricPoint{}, false
+			}
+			var val float64
+			switch v := rawPoint[1].(type) {
+			case string:
+				if _, err := fmt.Sscanf(v, "%g", &val); err != nil {
+					return metricPoint{}, false
+				}
+			case float64:
+				val = v
+			default:
+				return metricPoint{}, false
+			}
+			return metricPoint{Time: time.Unix(int64(ts), 0).UTC().Format(time.RFC3339), Value: val}, true
+		}
+		var points []metricPoint
+		if len(r.Values) > 0 {
+			for _, rp := range r.Values {
+				if p, ok := parsePoint(rp); ok {
+					points = append(points, p)
+				}
+			}
+		} else if p, ok := parsePoint(r.Value); ok {
+			points = append(points, p)
+		}
+		if len(points) == 0 {
+			continue
+		}
+		series.Samples = len(points)
+		series.First = points[0].Value
+		series.Last = points[len(points)-1].Value
+		series.Min = points[0].Value
+		series.Max = points[0].Value
+		series.MinAt = points[0].Time
+		series.MaxAt = points[0].Time
+		for i, p := range points {
+			if p.Value < series.Min {
+				series.Min = p.Value
+				series.MinAt = p.Time
+			}
+			if p.Value > series.Max {
+				series.Max = p.Value
+				series.MaxAt = p.Time
+			}
+			if i > 0 && p.Value != points[i-1].Value {
+				series.Changes++
+			}
+		}
+		if len(points) <= 120 {
+			series.Points = points
+		}
+		out.Series = append(out.Series, series)
+	}
+	if len(out.Series) == 0 {
+		out.Note = "no series returned for this query/period (metric may not exist or no samples)"
+	}
+	return out
 }
 
 // Run answers a user question or builds a report using the monitoring tools.

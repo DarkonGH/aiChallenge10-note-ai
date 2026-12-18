@@ -133,7 +133,7 @@ func (a *API) monitorMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	step := strings.TrimSpace(r.URL.Query().Get("step"))
 	if step == "" {
-		step = "60s"
+		step = "30s"
 	}
 	if a.cfg.VMBaseURL == "" {
 		writeErr(w, http.StatusBadGateway, "monitoring metrics backend is not configured")
