@@ -1,0 +1,31 @@
+2026-12-18T19:07:32+00:00 rypgaqzj.serv-dns.ru noteai-observer[21751]: time=2026-12-18T19:07:32.246Z level=WARN msg="vk long poll failed" err="vk long poll check: Get \"https://lp.vk.com/whp/244333112?act=a_check&key=REDACTED&ts=12&wait=25\": context canceled"
+2026-12-18T19:07:32+00:00 rypgaqzj.serv-dns.ru noteai-observer[23712]: time=2026-12-18T19:07:32.377Z level=INFO msg="observer starting" vk_configured=true interval_minutes=60 reports_enabled=true budget_daily_usd=1 check_interval=1m0s db=/var/lib/note-ai-observer/observer.db
+2026-12-18T19:09:30+00:00 rypgaqzj.serv-dns.ru noteai-observer[23712]: time=2026-12-18T19:09:30.673Z level=WARN msg="vk long poll failed" err="vk long poll check: Get \"https://lp.vk.com/whp/244333112?act=a_check&key=REDACTED&ts=12&wait=25\": context canceled"
+2026-12-18T19:09:30+00:00 rypgaqzj.serv-dns.ru noteai-observer[24335]: time=2026-12-18T19:09:30.783Z level=INFO msg="observer starting" vk_configured=true interval_minutes=60 reports_enabled=true budget_daily_usd=1 check_interval=1m0s db=/var/lib/note-ai-observer/observer.db
+2026-12-18T19:10:31+00:00 rypgaqzj.serv-dns.ru noteai-observer[24335]: time=2026-12-18T19:10:31.283Z level=WARN msg="nginx health check failed; sending outage alert" err="Get \"https://87-247-142-229.sslip.io/\": dial tcp 87.247.142.229:443: connect: connection refused"
+2026-12-18T19:12:31+00:00 rypgaqzj.serv-dns.ru noteai-observer[24335]: time=2026-12-18T19:12:31.727Z level=INFO msg="nginx health restored" down_since=2026-12-18T19:10:31Z
+2026-12-18T19:18:16+00:00 rypgaqzj.serv-dns.ru noteai-observer[24335]: time=2026-12-18T19:18:16.391Z level=WARN msg="vk long poll failed code" failed=2
+2026-12-18T20:08:54+00:00 rypgaqzj.serv-dns.ru noteai-observer[24335]: time=2026-12-18T20:08:54.972Z level=WARN msg="vk long poll failed" err="vk long poll check: Get \"https://lp.vk.com/whp/244333112?act=a_check&key=REDACTED&ts=13&wait=25\": context canceled"
+2026-12-18T20:08:55+00:00 rypgaqzj.serv-dns.ru noteai-observer[26741]: time=2026-12-18T20:08:55.206Z level=INFO msg="observer starting" vk_configured=true interval_minutes=60 reports_enabled=true budget_daily_usd=1 check_interval=1m0s db=/var/lib/note-ai-observer/observer.db
+--- vm range ---
+19:05:00 1
+19:05:30 1
+19:06:00 1
+19:06:30 1
+19:07:00 1
+19:07:30 1
+19:08:00 1
+19:08:30 1
+19:09:00 1
+19:09:30 1
+19:10:00 1
+19:10:30 1
+19:11:00 0
+19:11:30 0
+19:12:00 1
+19:12:30 1
+19:13:00 1
+19:13:30 1
+19:14:00 1
+19:14:30 1
+19:15:00 1

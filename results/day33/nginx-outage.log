@@ -1,0 +1,21 @@
+--- after_down 19:11:44 ---
+failed
+active
+nginx_down_since|1797621031023
+--- public 000 ---
+started_nginx
+--- after_up 19:13:03 ---
+active
+active
+nginx_down_since|
+--- public 200 ---
+--- observer_log ---
+Stopping note-ai-observer.service - Note AI observer agent (VK and monitoring)...
+time=2026-12-18T19:09:30.673Z level=WARN msg="vk long poll failed" err="vk long poll check: Get \"https://lp.vk.com/whp/244333112?act=a_check&key=eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJxdWV1ZV9pZCI6IjI0NDMzMzExMiIsInVudGlsIjoxNzk3NjIxNDg4OTI5MTIxNDAyfQ.MYAFOzj_23koIpfm8t1woelfAVJv1xNQmWEEuk7fCY4KmUsjl6a1yu24fHi_S1ZG2g0kAb8MGR1UX1S1Ws18Bw&ts=12&wait=25\": context canceled"
+time=2026-12-18T19:09:30.674Z level=INFO msg="observer stopped"
+note-ai-observer.service: Deactivated successfully.
+Stopped note-ai-observer.service - Note AI observer agent (VK and monitoring).
+Started note-ai-observer.service - Note AI observer agent (VK and monitoring).
+time=2026-12-18T19:09:30.783Z level=INFO msg="observer starting" vk_configured=true interval_minutes=60 reports_enabled=true budget_daily_usd=1 check_interval=1m0s db=/var/lib/note-ai-observer/observer.db
+time=2026-12-18T19:10:31.283Z level=WARN msg="nginx health check failed; sending outage alert" err="Get \"https://87-247-142-229.sslip.io/\": dial tcp 87.247.142.229:443: connect: connection refused"
+time=2026-12-18T19:12:31.727Z level=INFO msg="nginx health restored" down_since=2026-12-18T19:10:31Z
