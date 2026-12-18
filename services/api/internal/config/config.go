@@ -26,6 +26,10 @@ type Config struct {
 	ContextNotes          int
 	ContextChars          int
 	RequestTimeout        time.Duration
+	// HistoryMessages and HistoryChars cap the Ask AI dialog history sent to
+	// the model. Older turns stay in SQLite but are not sent.
+	HistoryMessages int
+	HistoryChars    int
 	// Registration controls POST /api/v1/auth/register: open, code or closed.
 	Registration string
 	// RegistrationCode is required when Registration is "code".
@@ -72,6 +76,8 @@ func Load() Config {
 		ContextNotes:          envInt("NOTEAI_CONTEXT_NOTES", 5),
 		ContextChars:          envInt("NOTEAI_CONTEXT_CHARS", 6000),
 		RequestTimeout:        envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+		HistoryMessages:       envInt("NOTEAI_HISTORY_MESSAGES", 20),
+		HistoryChars:          envInt("NOTEAI_HISTORY_CHARS", 12000),
 		Registration:          normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
 		RegistrationCode:      os.Getenv("NOTEAI_REGISTRATION_CODE"),
 		DefaultTimezone:       env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),

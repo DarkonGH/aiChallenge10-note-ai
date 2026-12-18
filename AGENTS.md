@@ -21,7 +21,8 @@ services/api/            Go API: chi, SQLite (modernc, без CGO), SSE, LLM-к�
   internal/observer/     агент-наблюдатель, VK Long Poll, расписание/алерты
   internal/planner/      эвристический разбор дат и извлечение JSON от LLM
   internal/search/       ранжирование заметок
-  internal/store/        SQLite: пользователи, заметки, планы, pending_actions, note_chunks, миграции
+  internal/store/        SQLite: пользователи, заметки, планы, pending_actions, note_chunks,
+                         conversations/conversation_messages, миграции
 packages/contracts/      openapi.yaml — источник правды для API и типов
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
@@ -93,6 +94,12 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   подтверждения и не отдавать чужие действия (404).
 - Секреты и ключи моделей — только на сервере; `pending_actions.messages`
   не должны попадать в клиент целиком.
+- Диалоги ИИ: каждый turn (user, assistant tool_calls, tool, финальный
+  assistant) сохраняется в `conversation_messages` для текущего `user_id`;
+  `GET /api/v1/conversations/{id}` отдаёт только user/assistant-сообщения.
+  Чужие диалоги и `conversation_id` — 404. История для модели ограничена
+  `NOTEAI_HISTORY_MESSAGES` (20) и `NOTEAI_HISTORY_CHARS` (12000). Новый
+  вопрос в диалоге отменяет его старые `pending_actions`.
 - RAG: при создании/обновлении заметки чанки переиндексируются
   (`rag.IndexNote`), при ошибке эмбеддингов старые чанки удаляются и поиск
   вернёт ошибку инструмента; при удалении заметки чанки удаляются. Чанки и

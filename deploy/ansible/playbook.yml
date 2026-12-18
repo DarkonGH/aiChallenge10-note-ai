@@ -28,6 +28,8 @@
     noteai_default_tz: "Europe/Moscow"
     noteai_context_notes: 5
     noteai_context_chars: 6000
+    noteai_history_messages: "{{ lookup('env', 'NOTEAI_HISTORY_MESSAGES') | default('20', true) }}"
+    noteai_history_chars: "{{ lookup('env', 'NOTEAI_HISTORY_CHARS') | default('12000', true) }}"
     noteai_request_timeout: 120s
 
     noteai_openai_key: "{{ lookup('env', 'OPENAI_API_KEY') }}"

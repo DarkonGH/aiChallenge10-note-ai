@@ -65,6 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_plans_user_due ON plans(user_id, due_at);
 CREATE TABLE IF NOT EXISTS pending_actions (
 	id         TEXT PRIMARY KEY,
 	user_id    INTEGER NOT NULL,
+	conversation_id INTEGER NOT NULL DEFAULT 0,
 	tool       TEXT NOT NULL,
 	arguments  TEXT NOT NULL,
 	summary    TEXT NOT NULL,
@@ -113,6 +114,25 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_created ON tool_calls(created_at DESC);
+CREATE TABLE IF NOT EXISTS conversations (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL,
+	title      TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_user_updated ON conversations(user_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS conversation_messages (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	conversation_id INTEGER NOT NULL,
+	user_id         INTEGER NOT NULL,
+	role            TEXT NOT NULL,
+	content         TEXT NOT NULL DEFAULT '',
+	tool_calls      TEXT NOT NULL DEFAULT '',
+	tool_call_id    TEXT NOT NULL DEFAULT '',
+	created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_messages_conv ON conversation_messages(conversation_id, id);
 `
 
 // Open opens (and initialises) the database at path.
@@ -134,7 +154,53 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := migratePendingActions(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// migratePendingActions adds conversation_id to databases created before Ask
+// AI dialogs were persisted.
+func migratePendingActions(db *sql.DB) error {
+	rows, err := db.QueryContext(context.Background(), `PRAGMA table_info(pending_actions)`)
+	if err != nil {
+		return fmt.Errorf("pending_actions columns: %w", err)
+	}
+	hasColumn := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notnull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan pending_actions columns: %w", err)
+		}
+		if name == "conversation_id" {
+			hasColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasColumn {
+		return nil
+	}
+	if _, err := db.ExecContext(context.Background(),
+		`ALTER TABLE pending_actions ADD COLUMN conversation_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("add pending_actions.conversation_id: %w", err)
+	}
+	return nil
 }
 
 // migrateNotes adds the user_id column to databases created before multi-user

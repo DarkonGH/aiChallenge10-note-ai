@@ -270,6 +270,74 @@ paths:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/NotFound" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/conversations:
+    get:
+      summary: List the user's AI dialogs
+      description: Ordered by the latest activity (`updated_at` descending).
+      responses:
+        "200":
+          description: Conversations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversations]
+                properties:
+                  conversations:
+                    type: array
+                    items: { $ref: "#/components/schemas/Conversation" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      summary: Create an empty AI dialog
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, description: Defaults to «Новый диалог», truncated to 80 runes }
+      responses:
+        "201":
+          description: Created conversation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/conversations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    get:
+      summary: Get a dialog and its visible messages
+      description: |
+        Returns only the user's conversation; someone else's id is 404.
+        Messages include user questions and final assistant answers (internal
+        tool calls/results are not exposed).
+      responses:
+        "200":
+          description: Conversation with chronological messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation, messages]
+                properties:
+                  conversation: { $ref: "#/components/schemas/Conversation" }
+                  messages:
+                    type: array
+                    items: { $ref: "#/components/schemas/ConversationMessage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Delete a dialog and its messages
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/ask:
     post:
       summary: Ask the AI agent (server-sent events)
@@ -283,6 +351,13 @@ paths:
         is returned to the model. Mutating tools are not executed: the stream
         emits `confirm_required` and ends; the client confirms or rejects via
         `POST /api/v1/ask/confirm`.
+
+        The full turn (user question, assistant tool calls, tool results and
+        final answer) is persisted per user. Pass `conversation_id` to continue
+        a dialog: the server loads the last `NOTEAI_HISTORY_MESSAGES` messages
+        (at most `NOTEAI_HISTORY_CHARS` characters, defaults 20 / 12000) before
+        the new question. Without `conversation_id` a new dialog is created
+        and its id is returned in the `context` event.
       requestBody:
         required: true
         content:
@@ -292,6 +367,10 @@ paths:
               required: [question]
               properties:
                 question: { type: string }
+                conversation_id:
+                  type: integer
+                  format: int64
+                  description: Existing dialog to continue; omit to start a new one
                 note_ids:
                   type: array
                   items: { type: integer, format: int64 }
@@ -300,7 +379,7 @@ paths:
         "200":
           description: |
             Event stream. Events:
-            - `context` — total notes/plans and model name;
+            - `context` — `conversation_id`, total notes/plans and model name;
             - `tool_call` — the model called a tool (`id`, `name`, `arguments`);
             - `tool_result` — the tool finished (`id`, `name`, `ok`, `result`);
             - `confirm_required` — a mutating call is waiting for the user
@@ -316,7 +395,7 @@ paths:
                 stream:
                   value: |
                     event: context
-                    data: {"note_ids":[],"notes":3,"plans":1,"model":"qwen2.5:7b"}
+                    data: {"conversation_id":1,"note_ids":[],"notes":3,"plans":1,"model":"qwen2.5:7b"}
 
                     event: tool_call
                     data: {"id":"call_1","name":"count","arguments":{"entity":"notes"}}
@@ -331,6 +410,7 @@ paths:
                     data: {"elapsed_ms":1200,"chars":42,"notes":3,"plans":1}
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/ask/confirm:
     post:
       summary: Confirm or reject a pending mutating agent action (SSE)
@@ -338,8 +418,10 @@ paths:
         Consumes the one-time action, executes it when `approve` is true (or
         records the rejection), emits `tool_result` and continues the agent
         stream (`delta`*, possibly another `tool_call` / `confirm_required`,
-        then `done` or `error`). Actions expire after 10 minutes and are
-        bound to the user who created them.
+        then `done` or `error`). The continuation is saved into the same
+        conversation. Actions expire after 10 minutes and are bound to the
+        user who created them; a new question in that dialog cancels any stale
+        pending action (its confirmation then returns 409).
       requestBody:
         required: true
         content:
@@ -484,6 +566,22 @@ components:
           type: string
           description: RFC3339 date-time, or an empty string when no date was recognized
         source: { type: string, enum: [llm, heuristic] }
+    Conversation:
+      type: object
+      required: [id, title, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        title: { type: string, example: Планы на неделю }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ConversationMessage:
+      type: object
+      required: [id, role, content, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string }
+        created_at: { type: string, format: date-time }
     Error:
       type: object
       required: [error]

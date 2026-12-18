@@ -5,6 +5,7 @@ import {
   isReadOnlyTool,
   type AgentToolResult,
   type AskEvent,
+  type ConversationMessage,
   type Note,
   type User,
 } from "@noteai/client-ts";
@@ -49,6 +50,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
 
   const [question, setQuestion] = useState("");
+  const [history, setHistory] = useState<ConversationMessage[]>([]);
+  const [liveQuestion, setLiveQuestion] = useState("");
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const conversationRef = useRef<number | null>(null);
   const [answer, setAnswer] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [context, setContext] = useState<{ notes: number; plans: number; model: string } | null>(null);
@@ -124,12 +129,80 @@ export default function App() {
     if (user) void refresh();
   }, [user, refresh]);
 
+  const conversationKey = user ? `noteai.conversation.${user.id}` : "";
+
+  const rememberConversation = useCallback(
+    (id: number | null, uid?: number) => {
+      conversationRef.current = id;
+      setConversationId(id);
+      const key = uid ? `noteai.conversation.${uid}` : conversationKey;
+      if (!key) return;
+      try {
+        if (id) localStorage.setItem(key, String(id));
+        else localStorage.removeItem(key);
+      } catch {
+        /* private mode */
+      }
+    },
+    [conversationKey],
+  );
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      let stored = 0;
+      try {
+        stored = Number(localStorage.getItem(`noteai.conversation.${user.id}`) ?? 0);
+      } catch {
+        /* private mode */
+      }
+      try {
+        let detail = null;
+        if (stored > 0) {
+          try {
+            detail = await client.getConversation(stored);
+          } catch (e) {
+            if (!(e instanceof ApiError && e.status === 404)) throw e;
+          }
+        }
+        if (!detail) {
+          const list = await client.listConversations();
+          if (list.length > 0) detail = await client.getConversation(list[0].id);
+        }
+        if (cancelled) return;
+        if (detail) {
+          rememberConversation(detail.conversation.id, user.id);
+          setHistory(detail.messages);
+        } else {
+          rememberConversation(null, user.id);
+          setHistory([]);
+        }
+      } catch (e) {
+        if (!cancelled && !(e instanceof ApiError && e.status === 401)) setAskError(describe(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, rememberConversation, user]);
+
   function logout(notice?: string) {
     abortRef.current?.abort();
+    if (conversationKey) {
+      try {
+        localStorage.removeItem(conversationKey);
+      } catch {
+        /* private mode */
+      }
+    }
     setToken("");
     storeToken("");
     setUser(null);
     setNotes([]);
+    setHistory([]);
+    setLiveQuestion("");
+    rememberConversation(null);
     setAnswer("");
     setContext(null);
     setSteps([]);
@@ -201,6 +274,9 @@ export default function App() {
         break;
       case "context":
         setContext({ notes: event.notes, plans: event.plans ?? 0, model: event.model });
+        if (event.conversationId > 0 && conversationRef.current !== event.conversationId) {
+          rememberConversation(event.conversationId);
+        }
         break;
       case "done":
         setContext((prev) => ({
@@ -254,10 +330,44 @@ export default function App() {
     }
   }
 
+  async function finishTurn() {
+    const id = conversationRef.current;
+    if (id) {
+      try {
+        const detail = await client.getConversation(id);
+        setHistory(detail.messages);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          rememberConversation(null);
+          setHistory([]);
+        }
+      }
+    }
+    setLiveQuestion("");
+    setAnswer("");
+    setSteps([]);
+    setToolResults([]);
+    setPending(null);
+  }
+
+  function newDialog() {
+    if (streaming) abortRef.current?.abort();
+    rememberConversation(null);
+    setHistory([]);
+    setLiveQuestion("");
+    setAnswer("");
+    setAskError(null);
+    setContext(null);
+    setSteps([]);
+    setToolResults([]);
+    setPending(null);
+  }
+
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
     setQuestion("");
+    setLiveQuestion(text);
     setAnswer("");
     setAskError(null);
     setContext(null);
@@ -265,18 +375,24 @@ export default function App() {
     setToolResults([]);
     setPending(null);
     setStreaming(true);
+    let needsConfirm = false;
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.ask(text, {
+        conversationId: conversationRef.current ?? undefined,
         signal: controller.signal,
-        onEvent: applyAgentEvent,
+        onEvent: (event) => {
+          if (event.type === "confirm_required") needsConfirm = true;
+          applyAgentEvent(event);
+        },
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
     } finally {
       setStreaming(false);
       abortRef.current = null;
+      if (!needsConfirm) await finishTurn();
     }
   }
 
@@ -286,12 +402,16 @@ export default function App() {
     setPending(null);
     setAskError(null);
     setStreaming(true);
+    let needsConfirm = false;
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       await client.confirmAction(action.actionId, approve, {
         signal: controller.signal,
-        onEvent: applyAgentEvent,
+        onEvent: (event) => {
+          if (event.type === "confirm_required") needsConfirm = true;
+          applyAgentEvent(event);
+        },
       });
     } catch (e) {
       if (!isAbort(e)) setAskError(describe(e));
@@ -299,6 +419,7 @@ export default function App() {
       setStreaming(false);
       abortRef.current = null;
       if (approve) void refresh(query.trim());
+      if (!needsConfirm) await finishTurn();
     }
   }
 
@@ -368,6 +489,10 @@ export default function App() {
           <AskPanel
             question={question}
             onQuestion={setQuestion}
+            history={history}
+            liveQuestion={liveQuestion}
+            conversationId={conversationId}
+            onNewDialog={newDialog}
             answer={answer}
             streaming={streaming}
             context={context}

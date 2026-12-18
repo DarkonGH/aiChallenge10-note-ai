@@ -85,6 +85,15 @@
 
 1. Пользователь задаёт вопрос в веб-интерфейсе или в мобильном приложении.
 2. Клиент отправляет `POST /api/v1/ask` и читает ответ как SSE-поток.
+   Диалог хранится на сервере: Turn (вопрос, вызовы инструментов, результаты и
+   финальный ответ) пишется в `conversations`/`conversation_messages` для
+   текущего `user_id`. Чтобы продолжить диалог, клиент передаёт
+   `conversation_id`, и сервер подмешивает последние
+   `NOTEAI_HISTORY_MESSAGES` сообщений (не более `NOTEAI_HISTORY_CHARS`
+   символов) перед новым вопросом. Без `conversation_id` создаётся новый
+   диалог, его id приходит в событии `context`. Поэтому веб и телефон под одним
+   аккаунтом видят одну историю, она переживает перезагрузку и перезапуск
+   сервера. Кнопка «Новый диалог» начинает разговор с чистого листа.
 3. Go-сервер (`internal/agent`) отдаёт модели набор инструментов над заметками
    и планами пользователя: `search_notes`, `get_note`, `list_plans`, `count`,
    `create_note`, `update_note`, `delete_note`, `create_plan`, `update_plan`,
@@ -105,6 +114,8 @@
    пользователя), отправляет событие `confirm_required` и закрывает поток.
    Пользователь нажимает «Подтвердить» или «Отменить» — клиент вызывает
    `POST /api/v1/ask/confirm`, а поток продолжается с результатом действия.
+   Действие привязано к диалогу; новый вопрос в том же диалоге отменяет
+   устаревшее подтверждение (его повторная отправка вернёт `409`).
 5. События потока: `context`, `tool_call`, `tool_result`, `confirm_required`,
    много `delta` с текстом ответа, `done` (или `error`). Веб и мобильное
    приложение показывают шаги агента и карточку подтверждения; кнопка «Стоп»
@@ -162,6 +173,7 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | `EMBEDDING_API_KEY` | как `OPENAI_API_KEY` | ключ эмбеддингов |
 | `EMBEDDING_EXTRA_HEADERS` | как `LLM_EXTRA_HEADERS` | доп. заголовки шлюза для эмбеддингов |
 | `NOTEAI_CONTEXT_NOTES` / `NOTEAI_CONTEXT_CHARS` | `5` / `6000` | размер контекста (legacy) |
+| `NOTEAI_HISTORY_MESSAGES` / `NOTEAI_HISTORY_CHARS` | `20` / `12000` | окно истории диалога ИИ (сообщений / символов) |
 | `NOTEAI_REQUEST_TIMEOUT` | `120s` | таймаут запроса к модели |
 
 Локально используется Ollama (`qwen2.5:7b`), в продакшене — DeepSeek через
@@ -185,7 +197,10 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | `POST` | `/api/v1/plans` | создать план |
 | `POST` | `/api/v1/plans/parse` | разобрать фразу в черновик плана |
 | `GET`/`PATCH`/`DELETE` | `/api/v1/plans/{id}` | чтение/правка/удаление |
-| `POST` | `/api/v1/ask` | вопрос ИИ-агенту (инструменты, шаги и ответ — SSE) |
+| `GET` | `/api/v1/conversations` | список диалогов ИИ (свежие сверху) |
+| `POST` | `/api/v1/conversations` | создать пустой диалог |
+| `GET`/`DELETE` | `/api/v1/conversations/{id}` | история сообщений / удалить диалог |
+| `POST` | `/api/v1/ask` | вопрос ИИ-агенту (`conversation_id` — продолжить диалог; SSE) |
 | `POST` | `/api/v1/ask/confirm` | подтвердить/отменить изменяющее действие, продолжить SSE |
 
 Все методы, кроме `healthz`, `auth/register` и `auth/login`, требуют
@@ -204,7 +219,7 @@ curl -N -X POST http://127.0.0.1:8095/api/v1/ask \
   -d '{"question":"Что у меня на этой неделе?"}'
 
 event: context
-data: {"model":"qwen2.5:7b","note_ids":[],"notes":2,"plans":1}
+data: {"conversation_id":1,"model":"qwen2.5:7b","note_ids":[],"notes":2,"plans":1}
 
 event: tool_call
 data: {"id":"call_1","name":"list_plans","arguments":{"status":"upcoming"}}

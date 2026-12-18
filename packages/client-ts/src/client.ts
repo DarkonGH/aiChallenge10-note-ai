@@ -2,6 +2,8 @@ import { SseParser } from "./sse";
 import type {
   AskEvent,
   AuthResponse,
+  Conversation,
+  ConversationDetail,
   Health,
   Note,
   NoteInput,
@@ -33,6 +35,8 @@ export class ApiError extends Error {
 
 export interface AskOptions {
   noteIds?: number[];
+  /** Existing Ask AI dialog; omitted to start a new one. */
+  conversationId?: number;
   signal?: AbortSignal;
   onEvent: (event: AskEvent) => void;
 }
@@ -128,7 +132,28 @@ export class NoteAiClient {
 
   /** Streams an answer to `question` over server-sent events. */
   async ask(question: string, options: AskOptions): Promise<void> {
-    return this.stream("/api/v1/ask", { question, note_ids: options.noteIds }, options);
+    return this.stream(
+      "/api/v1/ask",
+      { question, note_ids: options.noteIds, conversation_id: options.conversationId },
+      options,
+    );
+  }
+
+  async createConversation(title?: string): Promise<Conversation> {
+    return this.request<Conversation>("POST", "/api/v1/conversations", title ? { title } : {});
+  }
+
+  async listConversations(): Promise<Conversation[]> {
+    const body = await this.request<{ conversations: Conversation[] }>("GET", "/api/v1/conversations");
+    return body.conversations;
+  }
+
+  async getConversation(id: number): Promise<ConversationDetail> {
+    return this.request<ConversationDetail>("GET", `/api/v1/conversations/${id}`);
+  }
+
+  async deleteConversation(id: number): Promise<void> {
+    await this.request<void>("DELETE", `/api/v1/conversations/${id}`);
   }
 
   /**
@@ -201,6 +226,7 @@ function parseEvent(event: string, data: string): AskEvent | null {
       case "context":
         return {
           type: "context",
+          conversationId: Number(payload.conversation_id ?? 0),
           noteIds: (payload.note_ids as number[]) ?? [],
           notes: Number(payload.notes ?? 0),
           plans: Number(payload.plans ?? 0),
