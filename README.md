@@ -471,6 +471,15 @@ HTTPS — сертификат Let's Encrypt (webroot, автопродлени�
   «Доступность сервисов systemd (note-ai, nginx)» по
   `node_systemd_unit_state{name=~"note-ai.service|nginx.service",state="active"}`.
 
+  Инструмент агента `query_metrics` получает от API мониторинга не сырой
+  многомесячный JSON VictoriaMetrics, а компактную сводку по каждой серии:
+  `samples`, `min`, `max`, `min_at`, `max_at`, `first`, `last`, `changes`
+  (и точки, если их не больше 120). Шаг по умолчанию —
+  `30s`. В промпте агенту запрещено говорить «без просадок», если
+  `min != max` или `changes > 0`: единичный `0` у
+  `node_systemd_unit_state{...,state="active"}` или `up` за период обязан
+  быть замечен и назван по времени.
+
 Локальная проверка метрик:
 
 ```bash

@@ -117,6 +117,11 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   проверка выключена): алерты/восстановление с состоянием `nginx_down_since`
   и детерминированная сводка без LLM. В Grafana есть панель доступности
   systemd-юнитов `note-ai.service`/`nginx.service` (`node_systemd_unit_state`).
+- Инструмент observer `query_metrics` возвращает не сырой ответ VM, а
+  сводку серий (`samples`, `min/max`, `min_at/max_at`, `first/last`,
+  `changes`, до 120 точек); шаг по умолчанию `30s`, а промпт требует
+  упоминать `min<max`/`changes>0` (например, `0` у `state="active"` или
+  `up`). Ошибки инструмента не замалчивать и цифры не выдумывать.
 
 ## Особенности окружения
 
