@@ -1,0 +1,11 @@
+time=2026-12-19T23:37:29.460+03:00 level=INFO msg=listening addr=127.0.0.1:8125 model=opencode-go/deepseek-v4.1-flash cheap_model="" llm=http://127.0.0.1:1/v1 embedding_model=opencode-go/qwen3-embedding-8b embedding_base=https://opencode.ai/inference/openai/v1 dev_token=false registration=open tz=Europe/Moscow observer_token=false vm=http://127.0.0.1:8428
+time=2026-12-19T23:37:29.638+03:00 level=INFO msg=request method=GET path=/healthz dur_ms=0
+time=2026-12-19T23:37:29.675+03:00 level=INFO msg=request method=POST path=/api/v1/auth/register dur_ms=36
+time=2026-12-19T23:37:35.746+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=6069
+time=2026-12-19T23:37:43.000+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=7252
+time=2026-12-19T23:37:45.149+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=2147
+time=2026-12-19T23:37:45.151+03:00 level=INFO msg=request method=POST path=/api/v1/plans dur_ms=0
+time=2026-12-19T23:37:45.408+03:00 level=INFO msg=request method=POST path=/api/v1/ask dur_ms=255
+time=2026-12-19T23:37:45.662+03:00 level=WARN msg="plan parse: llm failed, using heuristic" err="llm request: Post \"http://127.0.0.1:1/v1/chat/completions\": dial tcp 127.0.0.1:1: connect: connection refused"
+time=2026-12-19T23:37:45.663+03:00 level=INFO msg=request method=POST path=/api/v1/plans/parse dur_ms=253
+time=2026-12-19T23:37:45.664+03:00 level=INFO msg=stopped

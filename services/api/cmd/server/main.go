@@ -63,6 +63,8 @@ func main() {
 	client.Extra = cfg.LLMExtraHeaders
 	client.Metrics = metricsSvc
 	client.Tracker = tracker
+	client.AttemptTimeout = cfg.LLMAttemptTimeout
+	client.MaxAttempts = cfg.LLMMaxAttempts
 	var cheap *llm.Client
 	if cfg.LLMCheapModel != "" {
 		cheap = llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMCheapModel, cfg.RequestTimeout)
@@ -70,6 +72,8 @@ func main() {
 		cheap.Metrics = metricsSvc
 		cheap.Tracker = tracker
 		cheap.ReasoningEffort = cfg.LLMCheapReasoningEffort
+		cheap.AttemptTimeout = cfg.LLMAttemptTimeout
+		cheap.MaxAttempts = cfg.LLMMaxAttempts
 	}
 	embed := embeddings.New(cfg.EmbeddingBaseURL, cfg.EmbeddingAPIKey, cfg.EmbeddingModel, 20*time.Second)
 	embed.Extra = cfg.EmbeddingExtraHeaders

@@ -48,6 +48,14 @@ type Config struct {
 	LLMCheapInputPricePer1M  float64
 	LLMCheapOutputPricePer1M float64
 	EmbeddingPricePer1M      float64
+	UserRatePerMinute        int
+	UserRatePerDay           int
+	DailyBudgetUSD           float64
+	QueueConcurrency         int
+	QueueMaxWaiting          int
+	QueueWaitTimeout         time.Duration
+	LLMAttemptTimeout        time.Duration
+	LLMMaxAttempts           int
 }
 
 // Load reads the configuration from environment variables and applies defaults
@@ -94,6 +102,14 @@ func Load() Config {
 		LLMCheapInputPricePer1M:  envFloat("LLM_CHEAP_INPUT_PRICE_PER_1M", 0.07),
 		LLMCheapOutputPricePer1M: envFloat("LLM_CHEAP_OUTPUT_PRICE_PER_1M", 0.281),
 		EmbeddingPricePer1M:      envFloat("EMBEDDING_PRICE_PER_1M", 0.02),
+		UserRatePerMinute:        envInt("NOTEAI_RATE_PER_MINUTE", 20),
+		UserRatePerDay:           envInt("NOTEAI_RATE_PER_DAY", 500),
+		DailyBudgetUSD:           envFloat("NOTEAI_DAILY_BUDGET_USD", 1.0),
+		QueueConcurrency:         envInt("NOTEAI_QUEUE_CONCURRENCY", 4),
+		QueueMaxWaiting:          envInt("NOTEAI_QUEUE_MAX_WAITING", 20),
+		QueueWaitTimeout:         envDuration("NOTEAI_QUEUE_WAIT_TIMEOUT", 15*time.Second),
+		LLMAttemptTimeout:        envDuration("LLM_ATTEMPT_TIMEOUT", 30*time.Second),
+		LLMMaxAttempts:           envInt("LLM_MAX_ATTEMPTS", 3),
 	}
 }
 

@@ -1678,3 +1678,116 @@ func TestAskCacheAndCheapModelRouting(t *testing.T) {
 		t.Fatalf("ask cache hit metric missing: %s", metricsBody)
 	}
 }
+
+func TestUserRateLimitMessageAndRetryAfter(t *testing.T) {
+	srv, _ := newAPI(t, "", defaultUpstream(), func(cfg *config.Config) {
+		cfg.UserRatePerMinute = 1
+		cfg.UserRatePerDay = 0
+	})
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	body := `{"question":"Что у меня в планах на этой неделе?"}`
+	if resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first ask: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, body)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("rate limited ask: want 429, got %d %s", resp.StatusCode, raw)
+	}
+	if !bytes.Contains(raw, []byte(`"error":"user_rate_limit"`)) || !bytes.Contains(raw, []byte("Слишком много запросов")) {
+		t.Fatalf("unclear rate limit body: %s", raw)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("Retry-After header is missing")
+	}
+}
+
+func TestDailyBudgetRejectsModelCallButServesCache(t *testing.T) {
+	srv, _ := newAPI(t, "", defaultUpstream(), func(cfg *config.Config) {
+		cfg.DailyBudgetUSD = 1e-9
+	})
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	first := `{"question":"Что у меня в планах на этой неделе?"}`
+	if resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, first); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first ask: %d %s", resp.StatusCode, raw)
+	}
+	// A different question needs the model, but the daily budget is exhausted.
+	resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"Какие у меня планы на завтра?"}`)
+	if resp.StatusCode != http.StatusPaymentRequired {
+		t.Fatalf("budget exceeded ask: want 402, got %d %s", resp.StatusCode, raw)
+	}
+	if !bytes.Contains(raw, []byte(`"error":"daily_budget_exceeded"`)) || !bytes.Contains(raw, []byte("дневной бюджет")) {
+		t.Fatalf("unclear budget body: %s", raw)
+	}
+	// The cached answer still works without spending model budget.
+	resp, raw = doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, first)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(raw, []byte(`"cached":true`)) {
+		t.Fatalf("cached ask should bypass budget: %d %s", resp.StatusCode, raw)
+	}
+}
+
+func TestQueueFullReturnsClearServiceBusyError(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		once.Do(func() { close(started) })
+		<-release
+		writeSSEText(w, "Готово.")
+	})
+	srv, _ := newAPI(t, "", upstream, func(cfg *config.Config) {
+		cfg.QueueConcurrency = 1
+		cfg.QueueMaxWaiting = 0
+	})
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	firstDone := make(chan int, 1)
+	go func() {
+		resp, _ := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"Что у меня в планах?"}`)
+		firstDone <- resp.StatusCode
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first request did not reach model")
+	}
+	resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"Какие планы на завтра?"}`)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("overloaded ask: want 503, got %d %s", resp.StatusCode, raw)
+	}
+	if !bytes.Contains(raw, []byte(`"error":"queue_full"`)) || !bytes.Contains(raw, []byte("перегружен")) {
+		t.Fatalf("unclear queue full body: %s", raw)
+	}
+	close(release)
+	if code := <-firstDone; code != http.StatusOK {
+		t.Fatalf("first ask: got %d", code)
+	}
+}
+
+func TestModelOutageProducesFriendlySSEError(t *testing.T) {
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		http.Error(w, `{"error":{"message":"upstream exploded"}}`, http.StatusServiceUnavailable)
+	})
+	srv, _ := newAPI(t, "", upstream, nil)
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, `{"question":"Что в планах?"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ask with model outage should start SSE: %d %s", resp.StatusCode, raw)
+	}
+	events := readSSE(t, bytes.NewReader(raw))
+	var errMsg string
+	for _, ev := range events {
+		if ev.Event == "error" {
+			errMsg, _ = ev.Data["message"].(string)
+		}
+	}
+	if errMsg == "" || !strings.Contains(errMsg, "Модель сейчас недоступна") {
+		t.Fatalf("want friendly model outage SSE error, got events=%+v", events)
+	}
+}

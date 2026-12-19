@@ -1,0 +1,137 @@
+{
+  "load": {
+    "jobs": 30,
+    "ok": 30,
+    "failed": 0,
+    "wall_s": 27.89,
+    "avg_s": 7.34,
+    "p95_s": 20.12,
+    "max_s": 21.9,
+    "cache_queue_metrics": [
+      "noteai_cache_events_total{kind=\"ask\",result=\"miss\"} 18",
+      "noteai_cache_events_total{kind=\"embedding\",result=\"miss\"} 9",
+      "noteai_cache_events_total{kind=\"plan_parse\",result=\"miss\"} 12",
+      "noteai_queue_events_total{result=\"acquired\"} 8",
+      "noteai_queue_events_total{result=\"waited\"} 22",
+      "noteai_queue_wait_seconds_count 22"
+    ],
+    "failures": []
+  },
+  "rate_limit": {
+    "steps": [
+      {
+        "i": 1,
+        "status": 200,
+        "retry_after": null,
+        "body": "done"
+      },
+      {
+        "i": 2,
+        "status": 200,
+        "retry_after": null,
+        "body": "done"
+      },
+      {
+        "i": 3,
+        "status": 200,
+        "retry_after": null,
+        "body": "done"
+      },
+      {
+        "i": 4,
+        "status": 429,
+        "retry_after": "20",
+        "body": "{\"error\":\"user_rate_limit\",\"message\":\"Слишком много запросов: превышен лимит 3 запросов в минуту на пользователя. Повторите через 20 сек.\",\"retry_after\":20}\n"
+      },
+      {
+        "i": 5,
+        "status": 429,
+        "retry_after": "20",
+        "body": "{\"error\":\"user_rate_limit\",\"message\":\"Слишком много запросов: превышен лимит 3 запросов в минуту на пользователя. Повторите через 20 сек.\",\"retry_after\":20}\n"
+      }
+    ],
+    "limit_metrics": [
+      "# HELP noteai_cache_events_total Cache lookups by kind and result.",
+      "# TYPE noteai_cache_events_total counter",
+      "noteai_cache_events_total{kind=\"ask\",result=\"miss\"} 3",
+      "noteai_cache_events_total{kind=\"embedding\",result=\"miss\"} 3",
+      "# HELP noteai_limit_rejections_total Requests rejected by rate, budget or queue limits.",
+      "# TYPE noteai_limit_rejections_total counter",
+      "noteai_limit_rejections_total{reason=\"user_rate_limit\"} 2"
+    ]
+  },
+  "budget": {
+    "first": {
+      "status": 200,
+      "answer": "nt: delta\ndata: {\"text\":\"стоящих\"}\n\nevent: delta\ndata: {\"text\":\", ни выполнен\"}\n\nevent: delta\ndata: {\"text\":\"ных\"}\n\nevent: delta\ndata: {\"text\":\". Х\"}\n\nevent: delta\ndata: {\"text\":\"о\"}\n\nevent: delta\ndata: {\"text\":\"че\"}\n\nevent: delta\ndata: {\"text\":\"шь\"}\n\nevent: delta\ndata: {\"text\":\" что\"}\n\nevent: delta\ndata: {\"text\":\"-\"}\n\nevent: delta\ndata: {\"text\":\"то\"}\n\nevent: delta\ndata: {\"text\":\" добавить\"}\n\nevent: delta\ndata: {\"text\":\"?\"}\n\nevent: done\ndata: {\"chars\":106,\"elapsed_ms\":4886,\"notes\":3,\"plans\":1}\n\n"
+    },
+    "second": {
+      "status": 402,
+      "body": "{\"error\":\"daily_budget_exceeded\",\"message\":\"Исчерпан дневной бюджет сервиса: потрачено $0.0004 из $0.00. Модель недоступна до завтра — кэшированные ответы продолжают работать.\"}\n"
+    },
+    "cached_after_budget": {
+      "status": 200,
+      "cached": true,
+      "body": "event: context\ndata: {\"cached\":true,\"conversation_id\":2,\"model\":\"opencode-go/hy4-flash\",\"note_ids\":[],\"notes\":3,\"plans\":1}\n\nevent: delta\ndata: {\"text\":\"На этой неделе (14–20 декабря) у тебя нет планов — ни предстоящих, ни выполненных. Хочешь что-то добавить?\"}\n\nevent: done\ndata: {\"cached\":true,\"chars\":106,\"elapsed_ms\":0,\"notes\":3,\"plans\":1}\n\n"
+    },
+    "limit_metrics": [
+      "# HELP noteai_cache_events_total Cache lookups by kind and result.",
+      "# TYPE noteai_cache_events_total counter",
+      "noteai_cache_events_total{kind=\"ask\",result=\"hit\"} 1",
+      "noteai_cache_events_total{kind=\"ask\",result=\"miss\"} 2",
+      "noteai_cache_events_total{kind=\"embedding\",result=\"miss\"} 3",
+      "# HELP noteai_limit_rejections_total Requests rejected by rate, budget or queue limits.",
+      "# TYPE noteai_limit_rejections_total counter",
+      "noteai_limit_rejections_total{reason=\"daily_budget_exceeded\"} 1"
+    ]
+  },
+  "queue": {
+    "first_status": 200,
+    "second": {
+      "status": 504,
+      "body": "{\"error\":\"queue_timeout\",\"message\":\"Не удалось дождаться очереди к модели за 2s. Повторите запрос чуть позже или уменьшите число одновременных запросов.\",\"retry_after\":2}\n",
+      "retry_after": "2"
+    },
+    "queue_metrics": [
+      "noteai_queue_events_total{result=\"acquired\"} 1",
+      "noteai_queue_events_total{result=\"queue_timeout\"} 1",
+      "noteai_queue_wait_seconds_bucket{le=\"0.01\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"0.05\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"0.1\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"0.25\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"0.5\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"1\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"2\"} 0",
+      "noteai_queue_wait_seconds_bucket{le=\"5\"} 1",
+      "noteai_queue_wait_seconds_bucket{le=\"10\"} 1",
+      "noteai_queue_wait_seconds_bucket{le=\"30\"} 1",
+      "noteai_queue_wait_seconds_bucket{le=\"+Inf\"} 1",
+      "noteai_queue_wait_seconds_sum 2.001009125",
+      "noteai_queue_wait_seconds_count 1"
+    ]
+  },
+  "outage": {
+    "ask_status": 200,
+    "ask_events": [
+      [
+        "context",
+        {
+          "conversation_id": 1,
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "note_ids": [],
+          "notes": 3,
+          "plans": 1
+        }
+      ],
+      [
+        "error",
+        {
+          "code": "model_error",
+          "message": "Не удалось связаться с моделью. Проверьте соединение и повторите запрос чуть позже."
+        }
+      ]
+    ],
+    "plan_parse_status": 200,
+    "plan_parse_body": "{\"title\":\"Позвонить врачу\",\"due_at\":\"2026-12-20T10:00:00+03:00\",\"source\":\"heuristic\"}\n"
+  }
+}

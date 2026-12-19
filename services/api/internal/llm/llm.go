@@ -87,6 +87,10 @@ type Client struct {
 	// ReasoningEffort is sent when non-empty (for example "none" for cheap
 	// simple scenarios on reasoning-capable models).
 	ReasoningEffort string
+	// AttemptTimeout bounds one model attempt; zero uses the HTTP timeout.
+	AttemptTimeout time.Duration
+	// MaxAttempts is the total attempt budget (default 2).
+	MaxAttempts int
 }
 
 // New builds a client for the given endpoint.
@@ -155,7 +159,10 @@ func (c *Client) Stream(ctx context.Context, messages []Message, onDelta func(st
 // onDelta while tool call arguments are collected until the turn finishes.
 func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (result *ChatResult, err error) {
 	start := time.Now()
-	const maxAttempts = 2
+	maxAttempts := c.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 2
+	}
 	var attempts int
 	for {
 		attempts++
@@ -164,7 +171,13 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 			emitted = true
 			return onDelta(text)
 		}
-		result, err = c.streamChat(ctx, messages, tools, wrapped)
+		attemptCtx := ctx
+		cancelAttempt := func() {}
+		if c.AttemptTimeout > 0 {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, c.AttemptTimeout)
+		}
+		result, err = c.streamChat(attemptCtx, messages, tools, wrapped)
+		cancelAttempt()
 		if err == nil || emitted || attempts >= maxAttempts || !retryable(err) || ctx.Err() != nil {
 			break
 		}
@@ -205,7 +218,7 @@ done:
 }
 
 func retryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	var he *httpError
@@ -218,7 +231,43 @@ func retryable(err error) bool {
 	return true
 }
 
+// UserMessage maps transport and provider failures to a short, actionable
+// Russian message that is safe to show in the UI.
+func UserMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) {
+		return "Генерация остановлена."
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Модель не ответила вовремя. Попробуйте повторить запрос чуть позже."
+	}
+	var he *httpError
+	if errors.As(err, &he) {
+		switch {
+		case he.Status == 429:
+			return "Модель временно перегружена (HTTP 429). Попробуйте повторить запрос через несколько секунд."
+		case he.Status >= 500:
+			return fmt.Sprintf("Модель сейчас недоступна (HTTP %d). Повторы не помогли — попробуйте ещё раз чуть позже.", he.Status)
+		default:
+			return fmt.Sprintf("Модель отклонила запрос (HTTP %d). Попробуйте переформулировать вопрос.", he.Status)
+		}
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "timeout") || strings.Contains(msg, "Client.Timeout") || strings.Contains(msg, "deadline exceeded") {
+		return "Модель не ответила вовремя. Попробуйте повторить запрос чуть позже."
+	}
+	if strings.Contains(msg, "llm error:") {
+		return "Модель вернула ошибку. Попробуйте переформулировать запрос или повторить чуть позже."
+	}
+	return "Не удалось связаться с моделью. Проверьте соединение и повторите запрос чуть позже."
+}
+
 func retryReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
 	var he *httpError
 	if errors.As(err, &he) {
 		if he.Status == 429 {

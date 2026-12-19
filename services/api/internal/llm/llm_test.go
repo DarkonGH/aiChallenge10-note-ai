@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,5 +163,49 @@ func TestStreamRetriesTransientError(t *testing.T) {
 	}
 	if len(sink.calls) != 1 || sink.calls[0].attempts != 2 {
 		t.Fatalf("unexpected sink call: %+v", sink.calls)
+	}
+}
+
+func TestStreamRetriesAttemptTimeout(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			// Simulate a hung model: the client's per-attempt deadline must
+			// cancel it and retry the request.
+			time.Sleep(180 * time.Millisecond)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	sink := &testSink{}
+	c := New(srv.URL, "", "test-model", 5*time.Second)
+	c.AttemptTimeout = 60 * time.Millisecond
+	c.MaxAttempts = 2
+	c.Tracker = &telemetry.Tracker{Pricing: telemetry.Pricing{InputPer1M: 1, OutputPer1M: 2}, Sink: sink}
+	res, err := c.StreamChat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil })
+	if err != nil {
+		t.Fatalf("timeout should be retried: %v", err)
+	}
+	if res.Content != "ok" || res.Attempts != 2 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	mu.Lock()
+	n := calls
+	mu.Unlock()
+	if n != 2 || len(sink.calls) != 1 || sink.calls[0].attempts != 2 {
+		t.Fatalf("calls=%d sink=%+v", n, sink.calls)
+	}
+	if msg := UserMessage(context.DeadlineExceeded); !strings.Contains(msg, "не ответила вовремя") {
+		t.Fatalf("unexpected timeout user message: %q", msg)
 	}
 }

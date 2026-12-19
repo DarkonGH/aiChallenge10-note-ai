@@ -100,6 +100,14 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   Чужие диалоги и `conversation_id` — 404. История для модели ограничена
   `NOTEAI_HISTORY_MESSAGES` (20) и `NOTEAI_HISTORY_CHARS` (12000). Новый
   вопрос в диалоге отменяет его старые `pending_actions`.
+- Лимиты/очередь/бюджет: `internal/limits` — in-memory sliding/fixed окна
+  пользователя (`NOTEAI_RATE_PER_MINUTE`/`DAY`), дневной бюджет по
+  `model_calls.cost_usd` (`NOTEAI_DAILY_BUDGET_USD`), ограниченная очередь
+  (`NOTEAI_QUEUE_CONCURRENCY`/`MAX_WAITING`/`WAIT_TIMEOUT`). Не выполнять
+  дорогую работу при отказе лимита/бюджета/очереди: возвращать JSON с
+  `error`-кодом, `message` и `Retry-After`; кэш-хиты не тратят бюджет.
+  Модель: `LLM_ATTEMPT_TIMEOUT`/`LLM_MAX_ATTEMPTS`, повтор только до первого
+  токена; SSE-ошибки через `llm.UserMessage`, не сырой `err.Error()`.
 - RAG: при создании/обновлении заметки чанки переиндексируются
   (`rag.IndexNote`), при ошибке эмбеддингов старые чанки удаляются и поиск
   вернёт ошибку инструмента; при удалении заметки чанки удаляются. Чанки и
@@ -157,6 +165,9 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
     `LLM_CHEAP_MODEL` (по умолчанию `opencode-go/hy4-flash`),
     `LLM_INPUT_PRICE_PER_1M`/`LLM_OUTPUT_PRICE_PER_1M` (0.12/0.48),
     `LLM_CHEAP_INPUT_PRICE_PER_1M`/`LLM_CHEAP_OUTPUT_PRICE_PER_1M` (0.07/0.281),
+    `NOTEAI_RATE_PER_MINUTE`/`NOTEAI_RATE_PER_DAY` (20/500), `NOTEAI_DAILY_BUDGET_USD` (1.0),
+    `NOTEAI_QUEUE_CONCURRENCY`/`NOTEAI_QUEUE_MAX_WAITING`/`NOTEAI_QUEUE_WAIT_TIMEOUT` (4/20/15s),
+    `LLM_ATTEMPT_TIMEOUT`/`LLM_MAX_ATTEMPTS` (30s/3),
     `EMBEDDING_BASE_URL` (по умолчанию `LLM_BASE_URL`), `EMBEDDING_MODEL`
     (по умолчанию `opencode-go/qwen3-embedding-8b`).
   - Домен в workflow и плейбуке не хардкодится: плейбук падает на assert,

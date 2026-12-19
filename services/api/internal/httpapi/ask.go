@@ -106,6 +106,9 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := userIDFrom(r.Context())
+	if !a.allowRate(w, r, userID) {
+		return
+	}
 	loc := a.location("")
 	now := time.Now()
 	simple := isSimpleQuestion(req.Question)
@@ -169,6 +172,15 @@ func (a *API) ask(w http.ResponseWriter, r *http.Request) {
 			a.log.Warn("read data version for ask cache", "err", err)
 		}
 	}
+
+	if !a.checkBudget(w, r, userID) {
+		return
+	}
+	release, ok := a.acquireQueue(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 
 	var (
 		conv store.Conversation
@@ -246,6 +258,17 @@ func (a *API) confirmAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := userIDFrom(r.Context())
+	if !a.allowRate(w, r, userID) {
+		return
+	}
+	if !a.checkBudget(w, r, userID) {
+		return
+	}
+	release, ok := a.acquireQueue(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	action, err := a.store.TakePendingAction(r.Context(), userID, req.ActionID, time.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
 		a.metrics.ObserveConfirmation("not_found")
@@ -369,7 +392,7 @@ func (a *API) runAgent(ctx context.Context, sse *sseWriter, userID, conversation
 			} else {
 				outcome = "error"
 			}
-			_ = sse.send("error", map[string]string{"message": err.Error()})
+			_ = sse.send("error", map[string]string{"message": llm.UserMessage(err), "code": "model_error"})
 			return ""
 		}
 		if len(result.ToolCalls) == 0 {

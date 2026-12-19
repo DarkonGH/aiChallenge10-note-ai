@@ -177,7 +177,15 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | `EMBEDDING_EXTRA_HEADERS` | как `LLM_EXTRA_HEADERS` | доп. заголовки шлюза для эмбеддингов |
 | `NOTEAI_CONTEXT_NOTES` / `NOTEAI_CONTEXT_CHARS` | `5` / `6000` | размер контекста (legacy) |
 | `NOTEAI_HISTORY_MESSAGES` / `NOTEAI_HISTORY_CHARS` | `20` / `12000` | окно истории диалога ИИ (сообщений / символов) |
-| `NOTEAI_REQUEST_TIMEOUT` | `120s` | таймаут запроса к модели |
+| `NOTEAI_REQUEST_TIMEOUT` | `120s` | общий таймаут запроса к модели |
+| `NOTEAI_RATE_PER_MINUTE` | `20` | лимит запросов на пользователя в минуту (0 — выкл.) |
+| `NOTEAI_RATE_PER_DAY` | `500` | дневной лимит запросов на пользователя (0 — выкл.) |
+| `NOTEAI_DAILY_BUDGET_USD` | `1.0` | дневной бюджет сервиса на модели, USD (0 — выкл.) |
+| `NOTEAI_QUEUE_CONCURRENCY` | `4` | одновременных обращений к модели (0 — без очереди) |
+| `NOTEAI_QUEUE_MAX_WAITING` | `20` | максимум ожидающих в очереди |
+| `NOTEAI_QUEUE_WAIT_TIMEOUT` | `15s` | сколько ждать свободный слот |
+| `LLM_ATTEMPT_TIMEOUT` | `30s` | таймаут одной попытки к модели |
+| `LLM_MAX_ATTEMPTS` | `3` | всего попыток (ретрай после таймаута/5xx/429 до первого токена) |
 
 Локально используется Ollama (`qwen2.5:7b`), в продакшене — DeepSeek через
 `https://opencode.ai/inference/openai/v1` с обязательным заголовком
@@ -387,6 +395,10 @@ Ansible с тегами `provision,release`: идемпотентно приво
 | Variable | `LLM_OUTPUT_PRICE_PER_1M` | необязательно; оценка цены output-токенов основной модели, по умолчанию `0.48` USD/1M |
 | Variable | `LLM_CHEAP_INPUT_PRICE_PER_1M` | необязательно; по умолчанию `0.07` USD/1M |
 | Variable | `LLM_CHEAP_OUTPUT_PRICE_PER_1M` | необязательно; по умолчанию `0.281` USD/1M |
+| Variable | `NOTEAI_RATE_PER_MINUTE` / `NOTEAI_RATE_PER_DAY` | лимиты пользователя (по умолчанию `20` / `500`) |
+| Variable | `NOTEAI_DAILY_BUDGET_USD` | дневной бюджет сервиса, по умолчанию `1.0` USD |
+| Variable | `NOTEAI_QUEUE_CONCURRENCY` / `NOTEAI_QUEUE_MAX_WAITING` / `NOTEAI_QUEUE_WAIT_TIMEOUT` | очередь: `4` / `20` / `15s` |
+| Variable | `LLM_ATTEMPT_TIMEOUT` / `LLM_MAX_ATTEMPTS` | таймаут попытки и число попыток: `30s` / `3` |
 | Variable | `EMBEDDING_PRICE_PER_1M` | необязательно; оценка цены эмбеддингов, по умолчанию `0.02` USD/1M |
 
 Ключ облачной модели и остальные переменные живут только в
@@ -531,6 +543,44 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
   время сценария 32,3 → 16,9 с. Под нагрузкой 30 параллельных запросов:
   30/30 успешно, 0 ошибок, p95 4,19 с, RSS ~100 МБ. Подробности —
   в [`results/day34/report.md`](results/day34/report.md).
+
+## Лимиты, очередь и отказоустойчивость (День 35)
+
+- **Лимиты на пользователя** (`internal/limits`): in-memory фиксированные окна
+  `NOTEAI_RATE_PER_MINUTE` (20) и `NOTEAI_RATE_PER_DAY` (500, считается по
+  локальной дате из `NOTEAI_DEFAULT_TZ`). Превышение — HTTP `429`,
+  `Retry-After`, JSON `{"error":"user_rate_limit","message":"Слишком много
+  запросов… Повторите через N сек."}` (или `user_daily_limit`).
+- **Дневной бюджет сервиса**: `NOTEAI_DAILY_BUDGET_USD` (1.0) сверяется с
+  суммой `model_calls.cost_usd` с локальной полуночи. При исчерпании новые
+  запросы к модели получают HTTP `402` c `daily_budget_exceeded` и понятным
+  текстом; кэшированные ответы продолжают отдаваться. Сброс — в полночь.
+- **Очередь к модели**: `NOTEAI_QUEUE_CONCURRENCY` (4), `NOTEAI_QUEUE_MAX_WAITING`
+  (20), `NOTEAI_QUEUE_WAIT_TIMEOUT` (15s). Ожидание ограничено; при переполнении
+  HTTP `503` `queue_full` («Сервис сейчас перегружен…»), при таймауте `504`
+  `queue_timeout` с `Retry-After`. Кэш-хиты и разбор планов без модели очередь
+  не занимают (разбор планов занимает только на промахе кэша).
+- **Отказ модели и таймаут**: `LLM_ATTEMPT_TIMEOUT` (30s) ограничивает одну
+  попытку (включая зависший поток), `LLM_MAX_ATTEMPTS` (3) — число попыток.
+  Повторяются только ошибки до первого токена: 429, 5xx, сеть, таймаут
+  попытки; ошибка после начала потока не дублирует текст. Пользователь
+  получает внятное сообщение: SSE `error` `{code:"model_error", message:"Модель
+  сейчас недоступна (HTTP 503)… / Модель не ответила вовремя…"}`
+  (маппинг `llm.UserMessage`); для `/plans/parse` работает детерминированный
+  эвристический fallback.
+- **Клиент**: `packages/client-ts` разбирает JSON-ошибки (`message`/`error`)
+  вместо показа сырого JSON; веб и мобильное приложение показывают сообщение
+  в баннере, SSE-ошибка отображается в `askError`.
+- **Метрики**: `noteai_limit_rejections_total{reason}`,
+  `noteai_queue_events_total{result}`, `noteai_queue_wait_seconds`,
+  ошибки/ретраи LLM уже есть в `noteai_llm_*`.
+- **Проверки под нагрузкой** (реальный шлюз): 30 параллельных запросов —
+  30/30 OK, 0 ошибок, p95 20.12 с (при concurrency 8), RSS ~101 МБ; лимит 3/мин
+  — 3 успешных, затем `429` с `Retry-After: 20`; бюджет `$0.00005` — второй
+  запрос `402`, кэшированный ответ `200 cached:true`; отказ модели — SSE
+  `model_error` с понятным текстом; очередь при concurrency 1 — `504
+  queue_timeout` с `Retry-After`. Сравнение с Днём 33/34 — в
+  [`results/day35/report.md`](results/day35/report.md).
 
 ## Ограничения
 

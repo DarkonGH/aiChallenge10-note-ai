@@ -16,6 +16,7 @@ import (
 	"noteai/internal/auth"
 	"noteai/internal/cache"
 	"noteai/internal/config"
+	"noteai/internal/limits"
 	"noteai/internal/llm"
 	"noteai/internal/metrics"
 	"noteai/internal/rag"
@@ -33,6 +34,8 @@ type API struct {
 	metrics    *metrics.Metrics
 	parseCache *cache.Cache[parseResult]
 	askCache   *cache.Cache[cachedAskAnswer]
+	limiter    *limits.Limiter
+	queue      *limits.Queue
 }
 
 // New builds the HTTP API.
@@ -40,11 +43,22 @@ func New(cfg config.Config, st *store.Store, client *llm.Client, ragSvc *rag.Ser
 	if m == nil {
 		m = metrics.New()
 	}
-	return &API{
+	api := &API{
 		cfg: cfg, store: st, llm: client, rag: ragSvc, log: log, metrics: m,
 		parseCache: cache.New[parseResult](30*time.Minute, 512),
 		askCache:   cache.New[cachedAskAnswer](30*time.Minute, 256),
 	}
+	if cfg.UserRatePerMinute > 0 || cfg.UserRatePerDay > 0 {
+		loc, err := time.LoadLocation(cfg.DefaultTimezone)
+		if err != nil || loc == nil {
+			loc = time.UTC
+		}
+		api.limiter = limits.NewLimiter(cfg.UserRatePerMinute, cfg.UserRatePerDay, loc)
+	}
+	if cfg.QueueConcurrency > 0 {
+		api.queue = limits.NewQueue(cfg.QueueConcurrency, cfg.QueueMaxWaiting, cfg.QueueWaitTimeout)
+	}
+	return api
 }
 
 // SetCheapLLM attaches the lower-cost model used for simple scenarios.

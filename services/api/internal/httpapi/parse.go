@@ -56,6 +56,11 @@ func (a *API) parsePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userID := userIDFrom(r.Context())
+	if !a.allowRate(w, r, userID) {
+		return
+	}
+
 	loc := a.location(req.TZ)
 	now := time.Now()
 	key, cacheable := parseCacheKey(req.Text, loc, now)
@@ -67,6 +72,14 @@ func (a *API) parsePlan(w http.ResponseWriter, r *http.Request) {
 		}
 		a.metrics.ObserveCache("plan_parse", false)
 	}
+	if !a.checkBudget(w, r, userID) {
+		return
+	}
+	release, ok := a.acquireQueue(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 
 	var (
 		title  string
