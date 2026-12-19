@@ -129,10 +129,16 @@ func newAPI(t *testing.T, token string, upstream http.Handler, mutate func(*conf
 	embed.Tracker = tracker
 	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
 	ragSvc.Metrics = m
-	client := llm.New(up.URL, "", "fake-model", 10*time.Second)
+	client := llm.New(up.URL, "", cfg.LLMModel, 10*time.Second)
 	client.Metrics = m
 	client.Tracker = tracker
 	api := New(cfg, st, client, ragSvc, logger, m)
+	if cfg.LLMCheapModel != "" && cfg.LLMCheapModel != cfg.LLMModel {
+		cheap := llm.New(cfg.LLMBaseURL, "", cfg.LLMCheapModel, 10*time.Second)
+		cheap.Metrics = m
+		cheap.Tracker = tracker
+		api.SetCheapLLM(cheap)
+	}
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
 	return srv, st
@@ -1546,5 +1552,129 @@ func TestNewQuestionCancelsPendingActionInConversation(t *testing.T) {
 	mu.Unlock()
 	if strings.Contains(thirdBody, "Старое действие") && strings.Contains(thirdBody, "create_note") {
 		t.Logf("history includes stale tool call (expected; it was cancelled, not executed): %s", thirdBody)
+	}
+}
+
+func TestParsePlanCacheAndCheapModel(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		chatCalls int
+		models    []string
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(data, &req)
+		mu.Lock()
+		chatCalls++
+		models = append(models, req.Model)
+		mu.Unlock()
+		writeSSEText(w, `{"title":"Записаться к врачу","due_at":"2030-01-02T14:00:00+03:00"}`)
+	})
+	srv, _ := newAPI(t, "", upstream, func(cfg *config.Config) {
+		cfg.LLMModel = "primary-model"
+		cfg.LLMCheapModel = "cheap-model"
+	})
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+	body := `{"text":"записаться к врачу в среду в 14:00","tz":"Europe/Moscow"}`
+	for i := 0; i < 2; i++ {
+		resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/plans/parse", token, body)
+		if resp.StatusCode != http.StatusOK || !bytes.Contains(raw, []byte(`"source":"llm"`)) {
+			t.Fatalf("parse #%d: %d %s", i+1, resp.StatusCode, raw)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if chatCalls != 1 {
+		t.Fatalf("repeated identical plan phrase should hit cache: calls=%d models=%v", chatCalls, models)
+	}
+	if len(models) != 1 || models[0] != "cheap-model" {
+		t.Fatalf("plan parse must use cheap model, got %v", models)
+	}
+	resp, metricsBody := doJSON(t, http.MethodGet, srv.URL+"/metrics", token, "")
+	_ = resp
+	if !bytes.Contains(metricsBody, []byte(`noteai_cache_events_total{kind="plan_parse",result="hit"} 1`)) ||
+		!bytes.Contains(metricsBody, []byte(`noteai_cache_events_total{kind="plan_parse",result="miss"} 1`)) {
+		t.Fatalf("plan cache metrics missing: %s", metricsBody)
+	}
+}
+
+func TestAskCacheAndCheapModelRouting(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		calls  []string
+		answer = "В планах на неделю: позвонить врачу."
+	)
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isEmbeddings(r) {
+			writeEmbeddings(w, r)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(data, &req)
+		mu.Lock()
+		calls = append(calls, req.Model)
+		mu.Unlock()
+		writeSSEText(w, answer)
+	})
+	srv, _ := newAPI(t, "", upstream, func(cfg *config.Config) {
+		cfg.LLMModel = "primary-model"
+		cfg.LLMCheapModel = "cheap-model"
+	})
+	token := registerUser(t, srv, "denis", "s3cret-pass")
+
+	ask := func(question string) string {
+		resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/ask", token, fmt.Sprintf(`{"question":%q}`, question))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ask %q: %d %s", question, resp.StatusCode, raw)
+		}
+		return string(raw)
+	}
+	first := ask("Что у меня в планах на неделю?")
+	if !strings.Contains(first, answer) {
+		t.Fatalf("first ask answer missing: %s", first)
+	}
+	second := ask("Что у меня в планах на неделю?")
+	if !strings.Contains(second, answer) || !strings.Contains(second, `"cached":true`) {
+		t.Fatalf("second ask should be served from cache: %s", second)
+	}
+	mu.Lock()
+	if len(calls) != 1 || calls[0] != "cheap-model" {
+		t.Fatalf("simple ask must hit cheap model once via cache, got %v", calls)
+	}
+	mu.Unlock()
+
+	// A mutating phrase stays on the reliable primary model.
+	_ = ask("Создай заметку про встречу")
+	mu.Lock()
+	if len(calls) != 2 || calls[1] != "primary-model" {
+		t.Fatalf("mutating question must use primary model, got %v", calls)
+	}
+	mu.Unlock()
+
+	// Data changes invalidate cached answers even for the same simple question.
+	if resp, raw := doJSON(t, http.MethodPost, srv.URL+"/api/v1/notes", token, `{"title":"Новая","body":"Текст"}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create note: %d %s", resp.StatusCode, raw)
+	}
+	_ = ask("Что у меня в планах на неделю?")
+	mu.Lock()
+	if len(calls) != 3 || calls[2] != "cheap-model" {
+		t.Fatalf("changed data must bypass ask cache, got %v", calls)
+	}
+	mu.Unlock()
+
+	resp, metricsBody := doJSON(t, http.MethodGet, srv.URL+"/metrics", token, "")
+	_ = resp
+	if !bytes.Contains(metricsBody, []byte(`noteai_cache_events_total{kind="ask",result="hit"} 1`)) {
+		t.Fatalf("ask cache hit metric missing: %s", metricsBody)
 	}
 }

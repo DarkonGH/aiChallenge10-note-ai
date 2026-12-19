@@ -48,13 +48,29 @@ func main() {
 			InputPer1M:     cfg.LLMInputPricePer1M,
 			OutputPer1M:    cfg.LLMOutputPricePer1M,
 			EmbeddingPer1M: cfg.EmbeddingPricePer1M,
+			ModelPrices: map[string]telemetry.ModelPrice{
+				cfg.LLMModel: {InputPer1M: cfg.LLMInputPricePer1M, OutputPer1M: cfg.LLMOutputPricePer1M},
+			},
 		},
 		Sink: st,
+	}
+	if cfg.LLMCheapModel != "" {
+		tracker.Pricing.ModelPrices[cfg.LLMCheapModel] = telemetry.ModelPrice{
+			InputPer1M: cfg.LLMCheapInputPricePer1M, OutputPer1M: cfg.LLMCheapOutputPricePer1M,
+		}
 	}
 	client := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.RequestTimeout)
 	client.Extra = cfg.LLMExtraHeaders
 	client.Metrics = metricsSvc
 	client.Tracker = tracker
+	var cheap *llm.Client
+	if cfg.LLMCheapModel != "" {
+		cheap = llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMCheapModel, cfg.RequestTimeout)
+		cheap.Extra = cfg.LLMExtraHeaders
+		cheap.Metrics = metricsSvc
+		cheap.Tracker = tracker
+		cheap.ReasoningEffort = cfg.LLMCheapReasoningEffort
+	}
 	embed := embeddings.New(cfg.EmbeddingBaseURL, cfg.EmbeddingAPIKey, cfg.EmbeddingModel, 20*time.Second)
 	embed.Extra = cfg.EmbeddingExtraHeaders
 	embed.Metrics = metricsSvc
@@ -62,6 +78,7 @@ func main() {
 	ragSvc := rag.New(st, embed, cfg.EmbeddingModel, logger)
 	ragSvc.Metrics = metricsSvc
 	api := httpapi.New(cfg, st, client, ragSvc, logger, metricsSvc)
+	api.SetCheapLLM(cheap)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -70,7 +87,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "llm", cfg.LLMBaseURL, "embedding_model", cfg.EmbeddingModel, "embedding_base", cfg.EmbeddingBaseURL,
+		logger.Info("listening", "addr", cfg.Addr, "model", cfg.LLMModel, "cheap_model", cfg.LLMCheapModel, "llm", cfg.LLMBaseURL, "embedding_model", cfg.EmbeddingModel, "embedding_base", cfg.EmbeddingBaseURL,
 			"dev_token", cfg.APIToken != "", "registration", cfg.Registration, "tz", cfg.DefaultTimezone,
 			"observer_token", cfg.ObserverToken != "", "vm", cfg.VMBaseURL)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

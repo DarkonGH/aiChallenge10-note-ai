@@ -154,6 +154,9 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
     nginx/certbot; входной параметр `domain` в `provision` его переопределяет),
     `GRAFANA_ADMIN_PASSWORD` (пишется в `/etc/grafana/grafana.env`, 0600);
     переменные: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EXTRA_HEADERS`,
+    `LLM_CHEAP_MODEL` (по умолчанию `opencode-go/hy4-flash`),
+    `LLM_INPUT_PRICE_PER_1M`/`LLM_OUTPUT_PRICE_PER_1M` (0.12/0.48),
+    `LLM_CHEAP_INPUT_PRICE_PER_1M`/`LLM_CHEAP_OUTPUT_PRICE_PER_1M` (0.07/0.281),
     `EMBEDDING_BASE_URL` (по умолчанию `LLM_BASE_URL`), `EMBEDDING_MODEL`
     (по умолчанию `opencode-go/qwen3-embedding-8b`).
   - Домен в workflow и плейбуке не хардкодится: плейбук падает на assert,

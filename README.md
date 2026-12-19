@@ -165,7 +165,10 @@ EXPO_PUBLIC_API_URL=http://<IP-машины>:8095 npx expo start
 | `NOTEAI_REGISTRATION_CODE` | пусто | код приглашения для режима `code` |
 | `NOTEAI_DEFAULT_TZ` | `Europe/Moscow` | часовой пояс разбора дат в планах |
 | `LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-совместимый endpoint |
-| `LLM_MODEL` | `qwen2.5:7b` | модель |
+| `LLM_MODEL` | `qwen2.5:7b` | основная модель для сложных запросов и изменений |
+| `LLM_CHEAP_MODEL` | пусто | дешёвая модель для разбора планов и простых вопросов (прод: `opencode-go/hy4-flash`) |
+| `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` | `0.12` / `0.48` | оценка цены основной модели, USD/1M |
+| `LLM_CHEAP_INPUT_PRICE_PER_1M` / `LLM_CHEAP_OUTPUT_PRICE_PER_1M` | `0.07` / `0.281` | оценка цены дешёвой модели, USD/1M |
 | `OPENAI_API_KEY` | — | ключ провайдера (только на сервере) |
 | `LLM_EXTRA_HEADERS` | — | доп. заголовки шлюза: `Name: value; ...` |
 | `EMBEDDING_BASE_URL` | как `LLM_BASE_URL` | endpoint эмбеддингов для RAG |
@@ -376,11 +379,14 @@ Ansible с тегами `provision,release`: идемпотентно приво
 | Secret | `VK_ADMIN_USER_ID` | id пользователя VK, которому разрешено общаться с observer-ботом |
 | Variable | `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` |
 | Variable | `LLM_MODEL` | `opencode-go/deepseek-v4.1-flash` |
+| Variable | `LLM_CHEAP_MODEL` | `opencode-go/hy4-flash` — разбор планов и простые вопросы |
 | Variable | `LLM_EXTRA_HEADERS` | `x-opencode-session: note-ai` |
 | Variable | `EMBEDDING_BASE_URL` | необязательно; по умолчанию `LLM_BASE_URL` |
 | Variable | `EMBEDDING_MODEL` | необязательно; по умолчанию `opencode-go/qwen3-embedding-8b` |
-| Variable | `LLM_INPUT_PRICE_PER_1M` | необязательно; оценка цены input-токенов, по умолчанию `0.28` USD/1M |
-| Variable | `LLM_OUTPUT_PRICE_PER_1M` | необязательно; оценка цены output-токенов, по умолчанию `0.42` USD/1M |
+| Variable | `LLM_INPUT_PRICE_PER_1M` | необязательно; оценка цены input-токенов основной модели, по умолчанию `0.12` USD/1M |
+| Variable | `LLM_OUTPUT_PRICE_PER_1M` | необязательно; оценка цены output-токенов основной модели, по умолчанию `0.48` USD/1M |
+| Variable | `LLM_CHEAP_INPUT_PRICE_PER_1M` | необязательно; по умолчанию `0.07` USD/1M |
+| Variable | `LLM_CHEAP_OUTPUT_PRICE_PER_1M` | необязательно; по умолчанию `0.281` USD/1M |
 | Variable | `EMBEDDING_PRICE_PER_1M` | необязательно; оценка цены эмбеддингов, по умолчанию `0.02` USD/1M |
 
 Ключ облачной модели и остальные переменные живут только в
@@ -489,6 +495,42 @@ curl -sS http://127.0.0.1:8095/metrics | grep '^noteai_'
 CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов, сборка веба
 (artifact `note-ai-web`) и Metro-бандл мобильного приложения
 (artifact `note-ai-mobile-bundle`). APK — отдельный workflow `mobile-release.yml`.
+
+## Экономия и кэширование (День 34)
+
+- **Эмбеддинги:** `embeddings.Client` кэширует вектор по ключу `модель + текст`
+  (TTL 30 минут, до 2048 записей) и склеивает одинаковые строки внутри батча.
+  Повторный RAG-поиск и переиндексация тех же чанков не тратят деньги.
+- **Разбор планов:** `/api/v1/plans/parse` кэшируется по нормализованной фразе,
+  часовому поясу и локальной дате (TTL 30 минут); фразы с относительными
+  часами/минутами («через 2 часа») не кэшируются. Успешный LLM-ответ
+  сохраняется, эвристический fallback — нет.
+- **Повторные простые вопросы:** свежий диалог (`без conversation_id`) с
+  коротким вопросом без глаголов изменения кэшируется по `user_id + вопрос +
+  версия данных (count/sum updated_at заметок и планов) + локальная дата`.
+  Изменение заметок/планов инвалидирует ответ; на повторном запросе SSE
+  приходит из кэша (`"cached": true`, `delta` + `done`) без вызова модели.
+  Кэш одного инстанса в памяти; одновременные одинаковые запросы singleflight
+  не объединяются и могут оба уйти в модель.
+- **Дешёвая модель:** `LLM_CHEAP_MODEL` (`opencode-go/hy4-flash`,
+  $0,07/$0,281 за 1M) обрабатывает разбор планов и простые вопросы (≤180
+  символов без слов изменения); сложные и изменяющие запросы идут на
+  основную `opencode-go/deepseek-v4.1-flash` ($0,12/$0,48 за 1M). Цены
+  задаются отдельно для каждой модели и попадают в `model_calls.cost_usd`.
+- **Промпт:** системный промпт агента и описания инструментов сокращены без
+  изменения семантики (убраны повторы и длинные формулировки); на каждом
+  шаге агента экономится около половины prompt-токенов.
+- **Метрики:** `noteai_cache_events_total{kind,result}` (`kind` = `embedding`,
+  `plan_parse`, `ask`; `result` = `hit|miss`) в `/metrics`.
+- **Без reasoning на простых сценариях:** для дешёвой модели передаётся
+  `reasoning_effort: none` (`LLM_CHEAP_REASONING_EFFORT`): Hy4 Flash перестаёт
+  тратить output-токены на рассуждения, ответы становятся быстрее и дешевле.
+- **Замеры (одинаковый сценарий, реальный шлюз, до/после):** 12 → 8
+  обращений к моделям, prompt-токены 20 486 → 12 663 (−38,2%), completion
+  1 669 → 520 (−68,8%), стоимость `$0,00325944` → `$0,0013791` (−57,7%),
+  время сценария 32,3 → 16,9 с. Под нагрузкой 30 параллельных запросов:
+  30/30 успешно, 0 ошибок, p95 4,19 с, RSS ~100 МБ. Подробности —
+  в [`results/day34/report.md`](results/day34/report.md).
 
 ## Ограничения
 

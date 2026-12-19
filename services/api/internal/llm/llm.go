@@ -84,6 +84,9 @@ type Client struct {
 	HTTP    *http.Client
 	Metrics *metrics.Metrics
 	Tracker *telemetry.Tracker
+	// ReasoningEffort is sent when non-empty (for example "none" for cheap
+	// simple scenarios on reasoning-capable models).
+	ReasoningEffort string
 }
 
 // New builds a client for the given endpoint.
@@ -101,12 +104,13 @@ type streamOptions struct {
 }
 
 type chatRequest struct {
-	Model         string         `json:"model"`
-	Messages      []Message      `json:"messages"`
-	Tools         []Tool         `json:"tools,omitempty"`
-	Stream        bool           `json:"stream"`
-	StreamOptions *streamOptions `json:"stream_options,omitempty"`
-	Temperature   float64        `json:"temperature"`
+	Model           string         `json:"model"`
+	Messages        []Message      `json:"messages"`
+	Tools           []Tool         `json:"tools,omitempty"`
+	Stream          bool           `json:"stream"`
+	StreamOptions   *streamOptions `json:"stream_options,omitempty"`
+	Temperature     float64        `json:"temperature"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 }
 
 type streamToolCall struct {
@@ -263,12 +267,13 @@ func estimateUsage(messages []Message, result *ChatResult) telemetry.Usage {
 
 func (c *Client) streamChat(ctx context.Context, messages []Message, tools []Tool, onDelta func(string) error) (*ChatResult, error) {
 	body, err := json.Marshal(chatRequest{
-		Model:         c.Model,
-		Messages:      messages,
-		Tools:         tools,
-		Stream:        true,
-		StreamOptions: &streamOptions{IncludeUsage: true},
-		Temperature:   0.3,
+		Model:           c.Model,
+		Messages:        messages,
+		Tools:           tools,
+		Stream:          true,
+		StreamOptions:   &streamOptions{IncludeUsage: true},
+		Temperature:     0.3,
+		ReasoningEffort: c.ReasoningEffort,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)

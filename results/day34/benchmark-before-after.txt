@@ -1,0 +1,202 @@
+{
+  "name": "before",
+  "elapsed_s": 32.31,
+  "errors": [],
+  "models": [
+    {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "kind": "ask",
+      "outcome": "ok",
+      "calls": 9,
+      "prompt": 19469,
+      "completion": 1410,
+      "cost": 0.00301308,
+      "duration_ms": 24654
+    },
+    {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "kind": "plan_parse",
+      "outcome": "ok",
+      "calls": 3,
+      "prompt": 1017,
+      "completion": 259,
+      "cost": 0.00024636,
+      "duration_ms": 6361
+    },
+    {
+      "model": "opencode-go/qwen3-embedding-8b",
+      "kind": "embedding_query",
+      "outcome": "ok",
+      "calls": 2,
+      "prompt": 14,
+      "completion": 0,
+      "cost": 2.8e-07,
+      "duration_ms": 1222
+    }
+  ],
+  "tools": [
+    {
+      "tool": "create_plan",
+      "outcome": "ok",
+      "calls": 1
+    },
+    {
+      "tool": "create_plan",
+      "outcome": "pending",
+      "calls": 1
+    },
+    {
+      "tool": "list_plans",
+      "outcome": "ok",
+      "calls": 2
+    },
+    {
+      "tool": "search_notes",
+      "outcome": "ok",
+      "calls": 2
+    }
+  ],
+  "parse_answers": [
+    "Записаться к стоматологу",
+    "Записаться к стоматологу",
+    "Записаться к стоматологу"
+  ],
+  "simple_ask_done": [
+    {
+      "chars": 109,
+      "elapsed_ms": 7080,
+      "notes": 3,
+      "plans": 1
+    },
+    {
+      "chars": 143,
+      "elapsed_ms": 7255,
+      "notes": 3,
+      "plans": 1
+    }
+  ],
+  "ask_errors": [],
+  "confirm_done": {
+    "chars": 229,
+    "elapsed_ms": 2029,
+    "notes": 3,
+    "plans": 2
+  },
+  "cache_metrics": [],
+  "scenario_totals": {
+    "requests": 12,
+    "cost_usd": 0.00325944,
+    "prompt_tokens": 20486,
+    "completion_tokens": 1669
+  }
+}
+{
+  "name": "after",
+  "elapsed_s": 16.86,
+  "errors": [],
+  "models": [
+    {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "kind": "ask",
+      "outcome": "ok",
+      "calls": 3,
+      "prompt": 5809,
+      "completion": 282,
+      "cost": 0.00083244,
+      "duration_ms": 7138
+    },
+    {
+      "model": "opencode-go/hy4-flash",
+      "kind": "ask",
+      "outcome": "ok",
+      "calls": 4,
+      "prompt": 6520,
+      "completion": 204,
+      "cost": 0.00051372,
+      "duration_ms": 6589
+    },
+    {
+      "model": "opencode-go/hy4-flash",
+      "kind": "plan_parse",
+      "outcome": "ok",
+      "calls": 1,
+      "prompt": 334,
+      "completion": 34,
+      "cost": 3.293e-05,
+      "duration_ms": 2399
+    },
+    {
+      "model": "opencode-go/qwen3-embedding-8b",
+      "kind": "embedding_query",
+      "outcome": "ok",
+      "calls": 1,
+      "prompt": 7,
+      "completion": 0,
+      "cost": 1.4e-07,
+      "duration_ms": 680
+    }
+  ],
+  "tools": [
+    {
+      "tool": "create_plan",
+      "outcome": "ok",
+      "calls": 1
+    },
+    {
+      "tool": "create_plan",
+      "outcome": "pending",
+      "calls": 1
+    },
+    {
+      "tool": "list_plans",
+      "outcome": "ok",
+      "calls": 1
+    },
+    {
+      "tool": "search_notes",
+      "outcome": "ok",
+      "calls": 2
+    }
+  ],
+  "parse_answers": [
+    "Записаться к стоматологу",
+    "Записаться к стоматологу",
+    "Записаться к стоматологу"
+  ],
+  "simple_ask_done": [
+    {
+      "chars": 166,
+      "elapsed_ms": 3449,
+      "notes": 3,
+      "plans": 1
+    },
+    {
+      "cached": true,
+      "chars": 166,
+      "elapsed_ms": 0,
+      "notes": 3,
+      "plans": 1
+    }
+  ],
+  "ask_errors": [],
+  "confirm_done": {
+    "chars": 229,
+    "elapsed_ms": 2108,
+    "notes": 3,
+    "plans": 2
+  },
+  "cache_metrics": [
+    "noteai_cache_events_total{kind=\"ask\",result=\"hit\"} 1",
+    "noteai_cache_events_total{kind=\"ask\",result=\"miss\"} 2",
+    "noteai_cache_events_total{kind=\"embedding\",result=\"hit\"} 1",
+    "noteai_cache_events_total{kind=\"embedding\",result=\"miss\"} 4",
+    "noteai_cache_events_total{kind=\"plan_parse\",result=\"hit\"} 2",
+    "noteai_cache_events_total{kind=\"plan_parse\",result=\"miss\"} 1"
+  ],
+  "scenario_totals": {
+    "requests": 8,
+    "cost_usd": 0.0013791,
+    "prompt_tokens": 12663,
+    "completion_tokens": 520
+  }
+}

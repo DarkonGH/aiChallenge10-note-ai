@@ -10,13 +10,15 @@ import (
 
 // Config is the runtime configuration of the note-ai API.
 type Config struct {
-	Addr            string
-	DBPath          string
-	APIToken        string
-	LLMBaseURL      string
-	LLMAPIKey       string
-	LLMModel        string
-	LLMExtraHeaders map[string]string
+	Addr                    string
+	DBPath                  string
+	APIToken                string
+	LLMBaseURL              string
+	LLMAPIKey               string
+	LLMModel                string
+	LLMCheapModel           string
+	LLMCheapReasoningEffort string
+	LLMExtraHeaders         map[string]string
 	// Embeddings drive RAG over notes. When unset they fall back to the LLM
 	// endpoint, key and gateway headers.
 	EmbeddingBaseURL      string
@@ -41,9 +43,11 @@ type Config struct {
 	// VMBaseURL is the VictoriaMetrics base URL used by the monitoring API.
 	VMBaseURL string
 	// Prices per 1M tokens used to estimate model request costs (USD).
-	LLMInputPricePer1M  float64
-	LLMOutputPricePer1M float64
-	EmbeddingPricePer1M float64
+	LLMInputPricePer1M       float64
+	LLMOutputPricePer1M      float64
+	LLMCheapInputPricePer1M  float64
+	LLMCheapOutputPricePer1M float64
+	EmbeddingPricePer1M      float64
 }
 
 // Load reads the configuration from environment variables and applies defaults
@@ -62,30 +66,34 @@ func Load() Config {
 		embedHeadersRaw = llmHeadersRaw
 	}
 	return Config{
-		Addr:                  env("NOTEAI_ADDR", ":8080"),
-		DBPath:                env("NOTEAI_DB", "data/notes.db"),
-		APIToken:              os.Getenv("NOTEAI_API_TOKEN"),
-		LLMBaseURL:            llmBase,
-		LLMAPIKey:             llmKey,
-		LLMModel:              env("LLM_MODEL", "qwen2.5:7b"),
-		LLMExtraHeaders:       ParseHeaders(llmHeadersRaw),
-		EmbeddingBaseURL:      embedBase,
-		EmbeddingAPIKey:       embedKey,
-		EmbeddingModel:        env("EMBEDDING_MODEL", "bge-m3"),
-		EmbeddingExtraHeaders: ParseHeaders(embedHeadersRaw),
-		ContextNotes:          envInt("NOTEAI_CONTEXT_NOTES", 5),
-		ContextChars:          envInt("NOTEAI_CONTEXT_CHARS", 6000),
-		RequestTimeout:        envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
-		HistoryMessages:       envInt("NOTEAI_HISTORY_MESSAGES", 20),
-		HistoryChars:          envInt("NOTEAI_HISTORY_CHARS", 12000),
-		Registration:          normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
-		RegistrationCode:      os.Getenv("NOTEAI_REGISTRATION_CODE"),
-		DefaultTimezone:       env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
-		ObserverToken:         os.Getenv("NOTEAI_OBSERVER_TOKEN"),
-		VMBaseURL:             trimSlash(env("VM_BASE_URL", "http://127.0.0.1:8428")),
-		LLMInputPricePer1M:    envFloat("LLM_INPUT_PRICE_PER_1M", 0.28),
-		LLMOutputPricePer1M:   envFloat("LLM_OUTPUT_PRICE_PER_1M", 0.42),
-		EmbeddingPricePer1M:   envFloat("EMBEDDING_PRICE_PER_1M", 0.02),
+		Addr:                     env("NOTEAI_ADDR", ":8080"),
+		DBPath:                   env("NOTEAI_DB", "data/notes.db"),
+		APIToken:                 os.Getenv("NOTEAI_API_TOKEN"),
+		LLMBaseURL:               llmBase,
+		LLMAPIKey:                llmKey,
+		LLMModel:                 env("LLM_MODEL", "qwen2.5:7b"),
+		LLMCheapModel:            env("LLM_CHEAP_MODEL", ""),
+		LLMCheapReasoningEffort:  env("LLM_CHEAP_REASONING_EFFORT", "none"),
+		LLMExtraHeaders:          ParseHeaders(llmHeadersRaw),
+		EmbeddingBaseURL:         embedBase,
+		EmbeddingAPIKey:          embedKey,
+		EmbeddingModel:           env("EMBEDDING_MODEL", "bge-m3"),
+		EmbeddingExtraHeaders:    ParseHeaders(embedHeadersRaw),
+		ContextNotes:             envInt("NOTEAI_CONTEXT_NOTES", 5),
+		ContextChars:             envInt("NOTEAI_CONTEXT_CHARS", 6000),
+		RequestTimeout:           envDuration("NOTEAI_REQUEST_TIMEOUT", 120*time.Second),
+		HistoryMessages:          envInt("NOTEAI_HISTORY_MESSAGES", 20),
+		HistoryChars:             envInt("NOTEAI_HISTORY_CHARS", 12000),
+		Registration:             normalizeRegistration(os.Getenv("NOTEAI_REGISTRATION")),
+		RegistrationCode:         os.Getenv("NOTEAI_REGISTRATION_CODE"),
+		DefaultTimezone:          env("NOTEAI_DEFAULT_TZ", "Europe/Moscow"),
+		ObserverToken:            os.Getenv("NOTEAI_OBSERVER_TOKEN"),
+		VMBaseURL:                trimSlash(env("VM_BASE_URL", "http://127.0.0.1:8428")),
+		LLMInputPricePer1M:       envFloat("LLM_INPUT_PRICE_PER_1M", 0.12),
+		LLMOutputPricePer1M:      envFloat("LLM_OUTPUT_PRICE_PER_1M", 0.48),
+		LLMCheapInputPricePer1M:  envFloat("LLM_CHEAP_INPUT_PRICE_PER_1M", 0.07),
+		LLMCheapOutputPricePer1M: envFloat("LLM_CHEAP_OUTPUT_PRICE_PER_1M", 0.281),
+		EmbeddingPricePer1M:      envFloat("EMBEDDING_PRICE_PER_1M", 0.02),
 	}
 }
 

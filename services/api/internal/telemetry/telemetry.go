@@ -21,10 +21,24 @@ type Usage struct {
 }
 
 // Pricing is a per-million-tokens tariff used to estimate request cost.
+// ModelPrice overrides the default per-1M token prices for one model.
+type ModelPrice struct {
+	InputPer1M  float64
+	OutputPer1M float64
+}
+
 type Pricing struct {
 	InputPer1M     float64
 	OutputPer1M    float64
 	EmbeddingPer1M float64
+	ModelPrices    map[string]ModelPrice
+}
+
+func (p Pricing) llmPrice(model string) (float64, float64) {
+	if price, ok := p.ModelPrices[model]; ok {
+		return price.InputPer1M, price.OutputPer1M
+	}
+	return p.InputPer1M, p.OutputPer1M
 }
 
 // ModelCall is one per-request observability record (no prompts or answers).
@@ -147,7 +161,8 @@ func (t *Tracker) RecordLLM(ctx context.Context, kind, model string, usage Usage
 		attempts = 1
 	}
 	out := outcome(err)
-	cost := t.cost(usage, t.Pricing.InputPer1M, t.Pricing.OutputPer1M)
+	inPrice, outPrice := t.Pricing.llmPrice(model)
+	cost := t.cost(usage, inPrice, outPrice)
 	if t.Metrics != nil {
 		t.Metrics.ObserveLLMTokens(model, usage.PromptTokens, usage.CompletionTokens)
 		t.Metrics.ObserveLLMCost(model, cost)

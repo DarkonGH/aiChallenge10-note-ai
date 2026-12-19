@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"noteai/internal/cache"
 	"noteai/internal/metrics"
 	"noteai/internal/telemetry"
 )
@@ -28,6 +29,7 @@ type Client struct {
 	HTTP    *http.Client
 	Metrics *metrics.Metrics
 	Tracker *telemetry.Tracker
+	Cache   *cache.Cache[[]float32]
 }
 
 type embedHTTPError struct {
@@ -46,6 +48,7 @@ func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
 		APIKey:  apiKey,
 		Model:   model,
 		HTTP:    &http.Client{Timeout: timeout},
+		Cache:   cache.New[[]float32](30*time.Minute, 2048),
 	}
 }
 
@@ -69,10 +72,51 @@ type embedResponse struct {
 }
 
 // Embed returns one vector per input string, preserving input order.
-func (c *Client) Embed(ctx context.Context, inputs []string) (vecs [][]float32, err error) {
+// Identical inputs (within the batch or across requests) are served from the
+// in-memory TTL cache, so repeated RAG queries and unchanged chunks do not
+// call the embeddings endpoint again.
+func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	if len(inputs) == 0 {
 		return nil, nil
 	}
+	if c.Cache == nil {
+		return c.embedUncached(ctx, inputs)
+	}
+	vecs := make([][]float32, len(inputs))
+	misses := make([]string, 0, len(inputs))
+	positions := make(map[string][]int, len(inputs))
+	for i, text := range inputs {
+		key := c.Model + "\n" + text
+		if v, ok := c.Cache.Get(key); ok {
+			vecs[i] = v
+			c.Metrics.ObserveCache("embedding", true)
+			continue
+		}
+		c.Metrics.ObserveCache("embedding", false)
+		if _, seen := positions[key]; !seen {
+			misses = append(misses, text)
+		}
+		positions[key] = append(positions[key], i)
+	}
+	if len(misses) == 0 {
+		return vecs, nil
+	}
+	got, err := c.embedUncached(ctx, misses)
+	if err != nil {
+		return nil, err
+	}
+	for j, text := range misses {
+		key := c.Model + "\n" + text
+		vec := got[j]
+		c.Cache.Set(key, vec)
+		for _, i := range positions[key] {
+			vecs[i] = vec
+		}
+	}
+	return vecs, nil
+}
+
+func (c *Client) embedUncached(ctx context.Context, inputs []string) (vecs [][]float32, err error) {
 	start := time.Now()
 	const maxAttempts = 2
 	var attempts int

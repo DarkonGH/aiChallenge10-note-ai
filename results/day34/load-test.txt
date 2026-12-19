@@ -1,0 +1,18 @@
+{
+  "jobs": 30,
+  "ok": 30,
+  "failed": 0,
+  "wall_s": 9.7,
+  "avg_s": 2.91,
+  "p95_s": 4.19,
+  "max_s": 4.44,
+  "health": "{\"model\":\"opencode-go/deepseek-v4.1-flash\",\"status\":\"ok\",\"time\":\"2026-12-18T21:17:37.867899Z\"}",
+  "process_resident_memory_bytes": "1.05201664e+08",
+  "cache": [
+    "noteai_cache_events_total{kind=\"ask\",result=\"miss\"} 18",
+    "noteai_cache_events_total{kind=\"embedding\",result=\"hit\"} 2",
+    "noteai_cache_events_total{kind=\"embedding\",result=\"miss\"} 6",
+    "noteai_cache_events_total{kind=\"plan_parse\",result=\"miss\"} 12"
+  ],
+  "errors": []
+}
