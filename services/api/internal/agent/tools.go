@@ -72,52 +72,52 @@ func tool(name, description string, parameters map[string]any) llm.Tool {
 // Specs returns the OpenAI function schemas for all agent tools.
 func Specs() []llm.Tool {
 	return []llm.Tool{
-		tool(SearchNotes, "RAG-поиск по заметкам пользователя: семантические фрагменты по смыслу запроса плюс фильтр по тегу. Возвращает сниппеты с note_id, score и chunk_index.", obj(map[string]any{
-			"query": prop("string", "Поисковый запрос по смыслу"),
-			"tag":   prop("string", "Тег для фильтра, например поездка (необязательно)"),
-			"limit": prop("integer", "Сколько фрагментов вернуть, по умолчанию 5, максимум 20"),
+		tool(SearchNotes, "RAG-поиск заметок по смыслу; возвращает фрагменты с note_id и score.", obj(map[string]any{
+			"query": prop("string", "Поисковый запрос"),
+			"tag":   prop("string", "Тег-фильтр (необязательно)"),
+			"limit": prop("integer", "Лимит фрагментов: 5 по умолчанию, максимум 20"),
 		}, "query")),
-		tool(GetNote, "Получить одну заметку пользователя по id.", obj(map[string]any{
+		tool(GetNote, "Получить заметку по id.", obj(map[string]any{
 			"id": prop("integer", "id заметки"),
 		}, "id")),
-		tool(ListPlans, "Список планов пользователя. Время from/to — RFC3339. status: all (по умолчанию), upcoming (не выполненные с due_at >= сейчас) или done.", obj(map[string]any{
-			"from":   prop("string", "Начало окна due_at (RFC3339), включительно"),
-			"to":     prop("string", "Конец окна due_at (RFC3339), не включительно"),
-			"status": enumProp([]string{"all", "upcoming", "done"}, "Фильтр по статусу"),
+		tool(ListPlans, "Список планов; from/to — RFC3339.", obj(map[string]any{
+			"from":   prop("string", "Начало окна due_at (RFC3339)"),
+			"to":     prop("string", "Конец окна due_at (RFC3339)"),
+			"status": enumProp([]string{"all", "upcoming", "done"}, "Статус"),
 		})),
-		tool(Count, "Посчитать количество заметок или планов с фильтрами.", obj(map[string]any{
+		tool(Count, "Количество заметок или планов.", obj(map[string]any{
 			"entity": enumProp([]string{"notes", "plans"}, "Что считать"),
-			"query":  prop("string", "Для заметок: подстрока в заголовке/тексте/тегах"),
-			"tag":    prop("string", "Для заметок: тег"),
-			"from":   prop("string", "Для планов: начало окна due_at (RFC3339)"),
-			"to":     prop("string", "Для планов: конец окна due_at (RFC3339)"),
-			"status": enumProp([]string{"all", "upcoming", "done"}, "Для планов: статус"),
+			"query":  prop("string", "Подстрока заметки"),
+			"tag":    prop("string", "Тег заметки"),
+			"from":   prop("string", "Начало окна планов (RFC3339)"),
+			"to":     prop("string", "Конец окна планов (RFC3339)"),
+			"status": enumProp([]string{"all", "upcoming", "done"}, "Статус планов"),
 		}, "entity")),
-		tool(CreateNote, "Создать новую заметку пользователя.", obj(map[string]any{
+		tool(CreateNote, "Создать заметку.", obj(map[string]any{
 			"title": prop("string", "Заголовок"),
-			"body":  prop("string", "Текст заметки"),
+			"body":  prop("string", "Текст"),
 			"tags":  prop("string", "Теги через запятую"),
 		}, "title")),
-		tool(UpdateNote, "Изменить существующую заметку пользователя. Передавай только изменяемые поля.", obj(map[string]any{
+		tool(UpdateNote, "Изменить заметку; передавай только изменяемые поля.", obj(map[string]any{
 			"id":    prop("integer", "id заметки"),
 			"title": prop("string", "Новый заголовок"),
 			"body":  prop("string", "Новый текст"),
 			"tags":  prop("string", "Новые теги через запятую"),
 		}, "id")),
-		tool(DeleteNote, "Удалить заметку пользователя.", obj(map[string]any{
+		tool(DeleteNote, "Удалить заметку.", obj(map[string]any{
 			"id": prop("integer", "id заметки"),
 		}, "id")),
-		tool(CreatePlan, "Создать план пользователя с датой и временем в RFC3339.", obj(map[string]any{
-			"title":  prop("string", "Название плана"),
-			"due_at": prop("string", "Дата и время в RFC3339 с часовым поясом"),
+		tool(CreatePlan, "Создать план с датой в RFC3339.", obj(map[string]any{
+			"title":  prop("string", "Название"),
+			"due_at": prop("string", "Дата и время RFC3339 с поясом"),
 		}, "title", "due_at")),
-		tool(UpdatePlan, "Изменить план пользователя. Передавай только изменяемые поля.", obj(map[string]any{
+		tool(UpdatePlan, "Изменить план; передавай только изменяемые поля.", obj(map[string]any{
 			"id":     prop("integer", "id плана"),
 			"title":  prop("string", "Новое название"),
-			"due_at": prop("string", "Новая дата и время в RFC3339"),
-			"done":   prop("boolean", "Отметить выполненным или вернуть в работу"),
+			"due_at": prop("string", "Новая дата RFC3339"),
+			"done":   prop("boolean", "Выполнен"),
 		}, "id")),
-		tool(DeletePlan, "Удалить план пользователя.", obj(map[string]any{
+		tool(DeletePlan, "Удалить план.", obj(map[string]any{
 			"id": prop("integer", "id плана"),
 		}, "id")),
 	}

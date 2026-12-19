@@ -35,6 +35,8 @@
     noteai_openai_key: "{{ lookup('env', 'OPENAI_API_KEY') }}"
     noteai_llm_base_url: "{{ lookup('env', 'LLM_BASE_URL') | default('https://opencode.ai/inference/openai/v1', true) }}"
     noteai_llm_model: "{{ lookup('env', 'LLM_MODEL') | default('opencode-go/deepseek-v4.1-flash', true) }}"
+    noteai_llm_cheap_model: "{{ lookup('env', 'LLM_CHEAP_MODEL') | default('opencode-go/hy4-flash', true) }}"
+    noteai_llm_cheap_reasoning_effort: "{{ lookup('env', 'LLM_CHEAP_REASONING_EFFORT') | default('none', true) }}"
     noteai_llm_extra_headers: "{{ lookup('env', 'LLM_EXTRA_HEADERS') | default('x-opencode-session: note-ai', true) }}"
     noteai_embedding_base_url: "{{ lookup('env', 'EMBEDDING_BASE_URL') | default(noteai_llm_base_url, true) }}"
     noteai_embedding_model: "{{ lookup('env', 'EMBEDDING_MODEL') | default('opencode-go/qwen3-embedding-8b', true) }}"
@@ -43,8 +45,10 @@
     noteai_vk_token: "{{ lookup('env', 'VK_GROUP_TOKEN') | default('', true) }}"
     noteai_vk_group_id: "{{ lookup('env', 'VK_GROUP_ID') | default('', true) }}"
     noteai_vk_admin_user_id: "{{ lookup('env', 'VK_ADMIN_USER_ID') | default('', true) }}"
-    noteai_llm_input_price: "{{ lookup('env', 'LLM_INPUT_PRICE_PER_1M') | default('0.28', true) }}"
-    noteai_llm_output_price: "{{ lookup('env', 'LLM_OUTPUT_PRICE_PER_1M') | default('0.42', true) }}"
+    noteai_llm_input_price: "{{ lookup('env', 'LLM_INPUT_PRICE_PER_1M') | default('0.12', true) }}"
+    noteai_llm_output_price: "{{ lookup('env', 'LLM_OUTPUT_PRICE_PER_1M') | default('0.48', true) }}"
+    noteai_llm_cheap_input_price: "{{ lookup('env', 'LLM_CHEAP_INPUT_PRICE_PER_1M') | default('0.07', true) }}"
+    noteai_llm_cheap_output_price: "{{ lookup('env', 'LLM_CHEAP_OUTPUT_PRICE_PER_1M') | default('0.281', true) }}"
     noteai_embedding_price: "{{ lookup('env', 'EMBEDDING_PRICE_PER_1M') | default('0.02', true) }}"
     noteai_observer_check_interval_seconds: 60
     noteai_observer_alert_window_minutes: 5

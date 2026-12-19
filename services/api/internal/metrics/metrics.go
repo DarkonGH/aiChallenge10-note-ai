@@ -49,6 +49,7 @@ type Metrics struct {
 	RAGSearch         *prometheus.CounterVec
 	RAGIndex          *prometheus.CounterVec
 	RAGSearchDuration prometheus.Histogram
+	CacheEvents       *prometheus.CounterVec
 }
 
 // New creates an isolated Prometheus registry with Go/process metrics and all
@@ -57,6 +58,10 @@ func New() *Metrics {
 	reg := prometheus.NewRegistry()
 	m := &Metrics{
 		registry: reg,
+		CacheEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_cache_events_total",
+			Help: "Cache lookups by kind and result.",
+		}, []string{"kind", "result"}),
 		HTTPRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "noteai_http_requests_total",
 			Help: "Total HTTP requests by method, route and status.",
@@ -182,6 +187,7 @@ func New() *Metrics {
 		m.RAGSearch,
 		m.RAGIndex,
 		m.RAGSearchDuration,
+		m.CacheEvents,
 	)
 	return m
 }
@@ -317,6 +323,17 @@ func (m *Metrics) ObserveEmbedding(model string, err error, elapsed time.Duratio
 }
 
 // ObserveRAGSearch records one RAG search operation.
+func (m *Metrics) ObserveCache(kind string, hit bool) {
+	if m == nil || m.CacheEvents == nil {
+		return
+	}
+	result := "miss"
+	if hit {
+		result = "hit"
+	}
+	m.CacheEvents.WithLabelValues(kind, result).Inc()
+}
+
 func (m *Metrics) ObserveRAGSearch(err error, elapsed time.Duration) {
 	if m == nil {
 		return

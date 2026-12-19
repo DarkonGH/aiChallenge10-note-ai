@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"noteai/internal/auth"
+	"noteai/internal/cache"
 	"noteai/internal/config"
 	"noteai/internal/llm"
 	"noteai/internal/metrics"
@@ -23,12 +24,15 @@ import (
 
 // API holds the dependencies of the HTTP layer.
 type API struct {
-	cfg     config.Config
-	store   *store.Store
-	llm     *llm.Client
-	rag     *rag.Service
-	log     *slog.Logger
-	metrics *metrics.Metrics
+	cfg        config.Config
+	store      *store.Store
+	llm        *llm.Client
+	cheapLLM   *llm.Client
+	rag        *rag.Service
+	log        *slog.Logger
+	metrics    *metrics.Metrics
+	parseCache *cache.Cache[parseResult]
+	askCache   *cache.Cache[cachedAskAnswer]
 }
 
 // New builds the HTTP API.
@@ -36,8 +40,16 @@ func New(cfg config.Config, st *store.Store, client *llm.Client, ragSvc *rag.Ser
 	if m == nil {
 		m = metrics.New()
 	}
-	return &API{cfg: cfg, store: st, llm: client, rag: ragSvc, log: log, metrics: m}
+	return &API{
+		cfg: cfg, store: st, llm: client, rag: ragSvc, log: log, metrics: m,
+		parseCache: cache.New[parseResult](30*time.Minute, 512),
+		askCache:   cache.New[cachedAskAnswer](30*time.Minute, 256),
+	}
 }
+
+// SetCheapLLM attaches the lower-cost model used for simple scenarios.
+// It is optional: when not set all requests stay on the primary model.
+func (a *API) SetCheapLLM(client *llm.Client) { a.cheapLLM = client }
 
 type userCtxKey struct{}
 
