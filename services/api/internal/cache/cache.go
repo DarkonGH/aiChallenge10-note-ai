@@ -10,7 +10,7 @@ import (
 type entry[V any] struct {
 	value   V
 	expires time.Time
-	added   time.Time
+	seq     uint64
 }
 
 // Cache is a bounded in-memory key/value cache with per-entry TTL.
@@ -20,6 +20,7 @@ type Cache[V any] struct {
 	max   int
 	ttl   time.Duration
 	now   func() time.Time
+	seq   uint64
 }
 
 // New returns a cache that keeps at most max entries for ttl.
@@ -71,11 +72,11 @@ func (c *Cache[V]) Set(key string, value V) {
 	}
 	for len(c.items) >= c.max {
 		var oldestKey string
-		var oldest time.Time
+		var oldestSeq uint64
 		first := true
 		for k, it := range c.items {
-			if first || it.added.Before(oldest) {
-				oldest = it.added
+			if first || it.seq < oldestSeq {
+				oldestSeq = it.seq
 				oldestKey = k
 				first = false
 			}
@@ -85,7 +86,8 @@ func (c *Cache[V]) Set(key string, value V) {
 		}
 		delete(c.items, oldestKey)
 	}
-	c.items[key] = entry[V]{value: value, expires: now.Add(c.ttl), added: now}
+	c.seq++
+	c.items[key] = entry[V]{value: value, expires: now.Add(c.ttl), seq: c.seq}
 }
 
 // Len returns the number of stored entries (including expired ones not yet
