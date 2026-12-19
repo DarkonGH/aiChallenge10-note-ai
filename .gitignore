@@ -23,7 +23,7 @@ data/
 *.log
 !results/day31/*.log
 !results/day32/*.log
-!results/day35/*.log
+!results/day34/limits/*.log
 !results/day33/*.log
 coverage/
 
@@ -33,4 +33,3 @@ results/day31/*.mp4
 results/day32/*.mp4
 results/day33/*.mp4
 results/day34/*.mp4
-results/day35/*.mp4

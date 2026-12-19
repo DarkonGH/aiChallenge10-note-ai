@@ -28,11 +28,11 @@ def sse_events(raw):
 
 class Server:
     def __init__(self, name, port, extra="", dead_llm=False):
-        self.name=name; self.port=port; self.db=f"/tmp/day35-{name}.db"
+        self.name=name; self.port=port; self.db=f"/tmp/day34-limits-{name}.db"
         for ext in ("","-wal","-shm"):
             try: os.remove(self.db+ext)
             except FileNotFoundError: pass
-        self.log=open(f"/tmp/day35-{name}.log","w")
+        self.log=open(f"/tmp/day34-limits-{name}.log","w")
         llm_extra = "LLM_BASE_URL=http://127.0.0.1:1/v1 LLM_CHEAP_MODEL= " if dead_llm else "LLM_CHEAP_MODEL=opencode-go/hy4-flash LLM_CHEAP_REASONING_EFFORT=none "
         inner=("set -a; . ~/.env; set +a; exec env "
             f"NOTEAI_ADDR=127.0.0.1:{port} NOTEAI_DB={self.db} NOTEAI_REGISTRATION=open NOTEAI_DEFAULT_TZ=Europe/Moscow "
@@ -41,7 +41,7 @@ class Server:
             "EMBEDDING_BASE_URL=$LLM_BASE_URL EMBEDDING_API_KEY=$OPENAI_API_KEY EMBEDDING_MODEL=opencode-go/qwen3-embedding-8b "
             "EMBEDDING_EXTRA_HEADERS=\"$LLM_EXTRA_HEADERS\" "
             "LLM_INPUT_PRICE_PER_1M=0.12 LLM_OUTPUT_PRICE_PER_1M=0.48 LLM_CHEAP_INPUT_PRICE_PER_1M=0.07 LLM_CHEAP_OUTPUT_PRICE_PER_1M=0.281 "
-            f"{extra} /tmp/noteai-day35")
+            f"{extra} /tmp/noteai-day34-limits")
         self.proc=subprocess.Popen(["bash","-lc",inner],stdout=self.log,stderr=subprocess.STDOUT)
         self.base=f"http://127.0.0.1:{port}"
         for _ in range(100):
