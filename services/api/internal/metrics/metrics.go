@@ -50,6 +50,9 @@ type Metrics struct {
 	RAGIndex          *prometheus.CounterVec
 	RAGSearchDuration prometheus.Histogram
 	CacheEvents       *prometheus.CounterVec
+	LimitRejections   *prometheus.CounterVec
+	QueueEvents       *prometheus.CounterVec
+	QueueWait         prometheus.Histogram
 }
 
 // New creates an isolated Prometheus registry with Go/process metrics and all
@@ -62,6 +65,19 @@ func New() *Metrics {
 			Name: "noteai_cache_events_total",
 			Help: "Cache lookups by kind and result.",
 		}, []string{"kind", "result"}),
+		LimitRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_limit_rejections_total",
+			Help: "Requests rejected by rate, budget or queue limits.",
+		}, []string{"reason"}),
+		QueueEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "noteai_queue_events_total",
+			Help: "Queue acquisitions by result.",
+		}, []string{"result"}),
+		QueueWait: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "noteai_queue_wait_seconds",
+			Help:    "Time spent waiting for an execution slot.",
+			Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30},
+		}),
 		HTTPRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "noteai_http_requests_total",
 			Help: "Total HTTP requests by method, route and status.",
@@ -188,6 +204,9 @@ func New() *Metrics {
 		m.RAGIndex,
 		m.RAGSearchDuration,
 		m.CacheEvents,
+		m.LimitRejections,
+		m.QueueEvents,
+		m.QueueWait,
 	)
 	return m
 }
@@ -332,6 +351,25 @@ func (m *Metrics) ObserveCache(kind string, hit bool) {
 		result = "hit"
 	}
 	m.CacheEvents.WithLabelValues(kind, result).Inc()
+}
+
+func (m *Metrics) ObserveLimit(reason string) {
+	if m == nil || m.LimitRejections == nil {
+		return
+	}
+	m.LimitRejections.WithLabelValues(reason).Inc()
+}
+
+func (m *Metrics) ObserveQueue(result string, waited time.Duration) {
+	if m == nil {
+		return
+	}
+	if m.QueueEvents != nil {
+		m.QueueEvents.WithLabelValues(result).Inc()
+	}
+	if m.QueueWait != nil && waited > 0 {
+		m.QueueWait.Observe(waited.Seconds())
+	}
 }
 
 func (m *Metrics) ObserveRAGSearch(err error, elapsed time.Duration) {

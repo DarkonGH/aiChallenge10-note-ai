@@ -277,9 +277,23 @@ function parseEvent(event: string, data: string): AskEvent | null {
   }
 }
 
+function formatErrorText(raw: string, fallback: string): string {
+  const text = (raw ?? "").trim();
+  if (text.startsWith("{")) {
+    try {
+      const payload = JSON.parse(text) as { message?: unknown; error?: unknown };
+      if (typeof payload.message === "string" && payload.message.trim()) return payload.message.slice(0, 500);
+      if (typeof payload.error === "string" && payload.error.trim()) return payload.error.slice(0, 500);
+    } catch {
+      /* not JSON */
+    }
+  }
+  return (text || fallback || "request failed").slice(0, 500);
+}
+
 async function safeText(response: Response): Promise<string> {
   try {
-    return (await response.text()).slice(0, 500);
+    return formatErrorText(await response.text(), response.statusText);
   } catch {
     return response.statusText;
   }
@@ -315,7 +329,7 @@ function xhrStream(
         if (text.length > offset) onChunk(text.slice(offset));
         resolve();
       } else {
-        reject(new ApiError(xhr.status, (xhr.responseText ?? "").slice(0, 500)));
+        reject(new ApiError(xhr.status, formatErrorText(xhr.responseText ?? "", xhr.statusText)));
       }
     };
     xhr.onerror = () => reject(new Error("network error"));

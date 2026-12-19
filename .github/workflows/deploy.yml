@@ -42,6 +42,14 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          NOTEAI_RATE_PER_MINUTE: ${{ vars.NOTEAI_RATE_PER_MINUTE || '20' }}
+          NOTEAI_RATE_PER_DAY: ${{ vars.NOTEAI_RATE_PER_DAY || '500' }}
+          NOTEAI_DAILY_BUDGET_USD: ${{ vars.NOTEAI_DAILY_BUDGET_USD || '1.0' }}
+          NOTEAI_QUEUE_CONCURRENCY: ${{ vars.NOTEAI_QUEUE_CONCURRENCY || '4' }}
+          NOTEAI_QUEUE_MAX_WAITING: ${{ vars.NOTEAI_QUEUE_MAX_WAITING || '20' }}
+          NOTEAI_QUEUE_WAIT_TIMEOUT: ${{ vars.NOTEAI_QUEUE_WAIT_TIMEOUT || '15s' }}
+          LLM_ATTEMPT_TIMEOUT: ${{ vars.LLM_ATTEMPT_TIMEOUT || '30s' }}
+          LLM_MAX_ATTEMPTS: ${{ vars.LLM_MAX_ATTEMPTS || '3' }}
           NOTEAI_DOMAIN: ${{ secrets.NOTEAI_DOMAIN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NOTEAI_REGISTRATION_CODE: ${{ secrets.NOTEAI_REGISTRATION_CODE }}

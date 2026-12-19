@@ -1,0 +1,10 @@
+time=2026-12-19T23:36:58.631+03:00 level=INFO msg=listening addr=127.0.0.1:8124 model=opencode-go/deepseek-v4.1-flash cheap_model=opencode-go/hy4-flash llm=https://opencode.ai/inference/openai/v1 embedding_model=opencode-go/qwen3-embedding-8b embedding_base=https://opencode.ai/inference/openai/v1 dev_token=false registration=open tz=Europe/Moscow observer_token=false vm=http://127.0.0.1:8428
+time=2026-12-19T23:36:58.809+03:00 level=INFO msg=request method=GET path=/healthz dur_ms=0
+time=2026-12-19T23:36:58.851+03:00 level=INFO msg=request method=POST path=/api/v1/auth/register dur_ms=40
+time=2026-12-19T23:37:05.468+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=6616
+time=2026-12-19T23:37:11.258+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=5788
+time=2026-12-19T23:37:16.221+03:00 level=INFO msg=request method=POST path=/api/v1/notes dur_ms=4961
+time=2026-12-19T23:37:16.224+03:00 level=INFO msg=request method=POST path=/api/v1/plans dur_ms=0
+time=2026-12-19T23:37:18.483+03:00 level=INFO msg=request method=POST path=/api/v1/ask dur_ms=2002
+time=2026-12-19T23:37:29.400+03:00 level=INFO msg=request method=POST path=/api/v1/ask dur_ms=13175
+time=2026-12-19T23:37:29.405+03:00 level=INFO msg=stopped
