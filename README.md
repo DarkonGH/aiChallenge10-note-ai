@@ -508,7 +508,7 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
 (artifact `note-ai-web`) и Metro-бандл мобильного приложения
 (artifact `note-ai-mobile-bundle`). APK — отдельный workflow `mobile-release.yml`.
 
-## Экономия и кэширование (День 34)
+## День 34, часть 1 — экономия и кэширование
 
 - **Эмбеддинги:** `embeddings.Client` кэширует вектор по ключу `модель + текст`
   (TTL 30 минут, до 2048 записей) и склеивает одинаковые строки внутри батча.
@@ -544,7 +544,7 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
   30/30 успешно, 0 ошибок, p95 4,19 с, RSS ~100 МБ. Подробности —
   в [`results/day34/report.md`](results/day34/report.md).
 
-## Лимиты, очередь и отказоустойчивость (День 35)
+## День 34, часть 2 — лимиты, очередь и отказоустойчивость
 
 - **Лимиты на пользователя** (`internal/limits`): in-memory фиксированные окна
   `NOTEAI_RATE_PER_MINUTE` (20) и `NOTEAI_RATE_PER_DAY` (500, считается по
@@ -580,7 +580,7 @@ CI (`.github/workflows/ci.yml`): Go тесты, типы воркспейсов,
   запрос `402`, кэшированный ответ `200 cached:true`; отказ модели — SSE
   `model_error` с понятным текстом; очередь при concurrency 1 — `504
   queue_timeout` с `Retry-After`. Сравнение с Днём 33/34 — в
-  [`results/day35/report.md`](results/day35/report.md).
+  [`results/day34/report-limits.md`](results/day34/report-limits.md).
 
 ## Ограничения
 
