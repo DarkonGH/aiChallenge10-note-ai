@@ -32,7 +32,7 @@ import { describe, formatDate, isAbort } from "./src/format";
 import { AuthView } from "./src/AuthView";
 import { PlansTab } from "./src/PlansTab";
 import { ToolResults } from "./src/ToolResults";
-import { loadVoiceSettings, saveVoiceSettings, speakAnswer, stopSpeaking, type VoiceName, type VoiceSettings } from "./src/voice";
+import { listRussianVoices, loadVoiceSettings, saveVoiceSettings, speakAnswer, stopSpeaking, type VoiceName, type VoiceOption, type VoiceSettings } from "./src/voice";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
@@ -63,10 +63,28 @@ const VOICE_LABELS: Record<VoiceName, string> = {
   female: "Женский",
 };
 
-function nextVoiceName(name: VoiceName): VoiceName {
-  if (name === "system") return "male";
-  if (name === "male") return "female";
-  return "system";
+interface VoiceChoice {
+  key: string;
+  label: string;
+  name: VoiceName;
+  voiceId?: string;
+}
+
+function buildVoiceChoices(options: VoiceOption[]): VoiceChoice[] {
+  const choices: VoiceChoice[] = [{ key: "preset:system", label: "Системный", name: "system" }];
+  for (const option of options) {
+    choices.push({
+      key: `voice:${option.id}`,
+      label: option.label,
+      name: "system",
+      voiceId: option.id,
+    });
+  }
+  choices.push(
+    { key: "preset:male", label: "Мужской", name: "male" },
+    { key: "preset:female", label: "Женский", name: "female" },
+  );
+  return choices;
 }
 
 type Tab = "notes" | "plans" | "ask";
@@ -141,6 +159,7 @@ function AppInner() {
   const questionBaseRef = useRef("");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>({ enabled: true, name: "system" });
   const voiceSettingsRef = useRef<VoiceSettings>({ enabled: true, name: "system" });
+  const [voiceOptions, setVoiceOptions] = useState<VoiceOption[]>([]);
   const [speaking, setSpeaking] = useState(false);
   const speechTokenRef = useRef(0);
   const [history, setHistory] = useState<ConversationMessage[]>([]);
@@ -187,6 +206,9 @@ function AppInner() {
       if (cancelled) return;
       voiceSettingsRef.current = settings;
       setVoiceSettings(settings);
+    });
+    listRussianVoices().then((options) => {
+      if (!cancelled) setVoiceOptions(options);
     });
     return () => {
       cancelled = true;
@@ -244,10 +266,10 @@ function AppInner() {
     void stopSpeaking();
   }
 
-  async function speakFinal(text: string) {
+  async function speakFinal(text: string, settings: VoiceSettings = voiceSettingsRef.current) {
     const token = ++speechTokenRef.current;
     setSpeaking(true);
-    await speakAnswer(text, voiceSettingsRef.current, {
+    await speakAnswer(text, settings, {
       cancelled: () => speechTokenRef.current !== token,
       onStart: () => {
         if (speechTokenRef.current === token) setSpeaking(true);
@@ -259,10 +281,14 @@ function AppInner() {
         if (speechTokenRef.current === token) setSpeaking(false);
       },
     });
-    if (speechTokenRef.current === token && voiceSettingsRef.current.enabled && text.trim()) {
+    if (speechTokenRef.current === token && settings.enabled && text.trim()) {
       // Speech.speak may be asynchronous and not invoke onDone on some
       // devices; keep the speaking flag until stopped or the next question.
     }
+  }
+
+  function previewVoice(settings: VoiceSettings = voiceSettingsRef.current) {
+    void speakFinal("Привет! Это голос ассистента Note AI.", { ...settings, enabled: true });
   }
 
   function updateVoiceSettings(next: VoiceSettings) {
@@ -276,9 +302,31 @@ function AppInner() {
     if (voiceSettingsRef.current.enabled === false) stopSpeech();
   }
 
-  function cycleVoice() {
-    updateVoiceSettings({ ...voiceSettingsRef.current, name: nextVoiceName(voiceSettingsRef.current.name) });
+  async function cycleVoice() {
+    stopSpeech();
+    let options = voiceOptions;
+    try {
+      options = await listRussianVoices();
+      setVoiceOptions(options);
+    } catch {
+      /* keep previously loaded voices */
+    }
+    const choices = buildVoiceChoices(options);
+    const current = voiceSettingsRef.current;
+    const index = choices.findIndex((choice) =>
+      choice.voiceId
+        ? choice.voiceId === current.voiceId
+        : !current.voiceId && choice.name === current.name,
+    );
+    const next = choices[(index + 1) % choices.length];
+    const nextSettings: VoiceSettings = { ...current, name: next.name, voiceId: next.voiceId };
+    updateVoiceSettings(nextSettings);
+    previewVoice(nextSettings);
   }
+
+  const currentVoiceLabel = voiceSettings.voiceId
+    ? voiceOptions.find((option) => option.id === voiceSettings.voiceId)?.label ?? "Системный голос"
+    : VOICE_LABELS[voiceSettings.name];
 
   async function toggleAskMic() {
     if (listening) {
@@ -808,8 +856,11 @@ function AppInner() {
                 {voiceSettings.enabled ? "🔊 Озвучка: вкл" : "🔇 Озвучка: выкл"}
               </Text>
             </Pressable>
-            <Pressable style={styles.voiceToggle} onPress={cycleVoice}>
-              <Text style={styles.voiceToggleText}>Голос: {VOICE_LABELS[voiceSettings.name]}</Text>
+            <Pressable style={styles.voiceToggle} onPress={() => void cycleVoice()}>
+              <Text style={styles.voiceToggleText}>Голос: {currentVoiceLabel}</Text>
+            </Pressable>
+            <Pressable style={styles.voiceToggle} onPress={() => previewVoice()}>
+              <Text style={styles.voiceToggleText}>🔊 Проверить</Text>
             </Pressable>
             {speaking && (
               <Pressable style={styles.voiceToggle} onPress={stopSpeech}>
@@ -817,6 +868,9 @@ function AppInner() {
               </Pressable>
             )}
           </View>
+          <Text style={styles.voiceListHint}>
+            Голоса TTS: {voiceOptions.length ? voiceOptions.map((option) => option.label).join(" · ") : "не найдены"}
+          </Text>
 
           <ScrollView
             ref={scrollRef}
@@ -913,15 +967,6 @@ function AppInner() {
           </ScrollView>
 
           <View style={[styles.askRow, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-            <Pressable
-              style={[styles.micBtn, styles.askMicBtn, listening && styles.micBtnActive]}
-              onPress={() => void toggleAskMic()}
-              accessibilityLabel={listening ? "Остановить голосовой ввод" : "Голосовой ввод вопроса"}
-            >
-              <Text style={[styles.micBtnText, listening && styles.micBtnTextActive]}>
-                {listening ? "■" : "🎙"}
-              </Text>
-            </Pressable>
             <TextInput
               style={[styles.input, styles.askInput]}
               placeholder="что у меня на этой неделе?"
@@ -935,6 +980,15 @@ function AppInner() {
               editable={!listening}
               multiline
             />
+            <Pressable
+              style={[styles.micBtn, styles.askMicBtn, listening && styles.micBtnActive]}
+              onPress={() => void toggleAskMic()}
+              accessibilityLabel={listening ? "Остановить голосовой ввод" : "Голосовой ввод вопроса"}
+            >
+              <Text style={[styles.micBtnText, listening && styles.micBtnTextActive]}>
+                {listening ? "■" : "🎙"}
+              </Text>
+            </Pressable>
             {streaming ? (
               <Pressable style={[styles.primary, styles.stop]} onPress={stopStream}>
                 <Text style={styles.primaryText}>Стоп</Text>
