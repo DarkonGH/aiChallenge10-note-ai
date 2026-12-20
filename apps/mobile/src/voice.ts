@@ -14,7 +14,6 @@ export interface VoiceOption {
   label: string;
   name?: string;
   language?: string;
-  gender: "male" | "female" | "unknown";
 }
 
 const VOICE_KEY = "noteai.voice";
@@ -58,29 +57,11 @@ export function cleanSpeechText(text: string): string {
     .trim();
 }
 
-const FEMALE_HINTS = ["female", "жен", "woman", "ruf", "svetlana", "alena", "milena", "oksana", "irina", "katya", "yana", "polina", "elena"];
-const MALE_HINTS = ["male", "муж", "man", "rud", "dmitri", "dmitry", "pavel", "alex", "yuri", "andrey", "artem", "maxim"];
-
-function hasHint(text: string, hints: string[]): boolean {
-  return hints.some((hint) => text.includes(hint));
-}
-
-function detectGender(label: string): "male" | "female" | "unknown" {
-  const low = label.toLowerCase();
-  if (hasHint(low, FEMALE_HINTS)) return "female";
-  if (low.includes("male") || hasHint(low, MALE_HINTS)) return "male";
-  return "unknown";
-}
-
 function isRussian(voice: { language?: string; identifier?: string; name?: string }): boolean {
   const lang = (voice.language ?? "").toLowerCase();
   if (lang.startsWith("ru") || lang.includes("rus")) return true;
   const label = `${voice.identifier ?? ""} ${voice.name ?? ""}`.toLowerCase();
   return /(^|[^a-z])(ru|rus)([^a-z]|$)/.test(label) || label.includes("russian") || label.includes("русск");
-}
-
-function shortVoiceId(id: string): string {
-  return id.replace(/^ru[-_]?ru[-_]?x?[-_]?/i, "").replace(/[-_]?local$/i, "") || id;
 }
 
 export interface SpeakCallbacks {
@@ -98,43 +79,29 @@ export async function stopSpeaking(): Promise<void> {
   }
 }
 
-// Lists the Russian voices actually exposed by the device TTS engine. Voice
-// IDs and their order differ between phones/engines, so the app never assumes
-// fixed IDs or positions: metadata hints are used only for a friendly label,
-// and every actual voice is selectable explicitly.
+// Lists actual Russian TTS voices exposed by the device. Labels are neutral
+// ("Голос 1", "Голос 2", ...) because Android voice names and ordering vary
+// across phones and engines and do not reliably encode gender.
 export async function listRussianVoices(): Promise<VoiceOption[]> {
   try {
     const voices = await Speech.getAvailableVoicesAsync();
-    return voices
-      .filter((voice) => isRussian(voice))
-      .map((voice) => {
-        const id = voice.identifier || voice.name || "";
-        const raw = `${voice.name ?? ""} ${id}`.trim();
-        const gender = detectGender(raw);
-        const shortId = shortVoiceId(id);
-        const base = voice.name || shortId;
-        const label =
-          gender === "female"
-            ? `Женский · ${shortId}`
-            : gender === "male"
-              ? `Мужской · ${shortId}`
-              : `${base} · ${shortId}`;
-        return {
-          id,
-          label,
-          name: voice.name,
-          language: voice.language,
-          gender,
-        };
-      })
+    const ruVoices = voices.filter((voice) => isRussian(voice));
+    return ruVoices
+      .map((voice, index) => ({
+        id: voice.identifier || voice.name || "",
+        label: `Голос ${index + 1}`,
+        name: voice.name,
+        language: voice.language,
+      }))
       .filter((voice) => voice.id);
   } catch {
     return [];
   }
 }
 
-// Speak a final assistant answer with the chosen system voice. No artificial
-// pitch/rate substitution: whatever TTS engine has installed is what speaks.
+// Speak a final assistant answer. An explicitly selected voice (voiceId) is
+// used when still installed; otherwise the device chooses the default Russian
+// voice. Pitch and rate are intentionally left at the system defaults.
 export async function speakAnswer(text: string, settings: VoiceSettings, callbacks: SpeakCallbacks = {}): Promise<void> {
   const cleaned = cleanSpeechText(text);
   if (!settings.enabled || !cleaned) {
@@ -145,20 +112,10 @@ export async function speakAnswer(text: string, settings: VoiceSettings, callbac
     await Speech.stop();
     const voices = await Speech.getAvailableVoicesAsync();
     if (callbacks.cancelled?.()) return;
-    const ruVoices = voices.filter((voice) => isRussian(voice));
-    let selected: (typeof ruVoices)[number] | undefined;
+    let selected: (typeof voices)[number] | undefined;
     if (settings.voiceId) {
       selected = voices.find((voice) => (voice.identifier || voice.name) === settings.voiceId);
     }
-    if (!selected && settings.name !== "system") {
-      const hints = settings.name === "female" ? FEMALE_HINTS : MALE_HINTS;
-      selected = ruVoices.find((voice) => {
-        const label = `${voice.identifier ?? ""} ${voice.name ?? ""}`.toLowerCase();
-        if (settings.name === "male" && label.includes("female")) return false;
-        return hasHint(label, hints);
-      });
-    }
-    if (!selected && ruVoices.length > 0) selected = ruVoices[0];
     Speech.speak(cleaned, {
       language: "ru-RU",
       ...(selected ? { voice: selected.identifier || selected.name } : {}),
