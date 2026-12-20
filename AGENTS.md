@@ -27,7 +27,8 @@ packages/contracts/      openapi.yaml — источник правды для A
 packages/client-ts/      общий TS-клиент NoteAiClient и парсер SSE (веб + мобильный)
 apps/web/                React 19 + Vite 7
 apps/mobile/             Expo SDK 58 / React Native 0.88 (Android APK через EAS,
-                         safe-area, expo-calendar, expo-speech-recognition)
+                         safe-area, expo-calendar, expo-speech-recognition,
+                         expo-speech: голосовой ввод вопроса и озвучка ответа ИИ)
 deploy/                  build-release.sh (релизный архив web + Go linux/amd64)
   ansible/               playbook.yml (теги provision и release), ansible.cfg
     templates/           note-ai.env.j2, note-ai.service.j2,
