@@ -32,7 +32,7 @@ import { describe, formatDate, isAbort } from "./src/format";
 import { AuthView } from "./src/AuthView";
 import { PlansTab } from "./src/PlansTab";
 import { ToolResults } from "./src/ToolResults";
-import { listRussianVoices, loadVoiceSettings, saveVoiceSettings, speakAnswer, stopSpeaking, type VoiceName, type VoiceOption, type VoiceSettings } from "./src/voice";
+import { listRussianVoices, loadVoiceSettings, saveVoiceSettings, speakAnswer, stopSpeaking, type VoiceOption, type VoiceSettings } from "./src/voice";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
@@ -57,34 +57,21 @@ function speechErrorMessage(code: string): string {
   }
 }
 
-const VOICE_LABELS: Record<VoiceName, string> = {
-  system: "Системный",
-  male: "Мужской",
-  female: "Женский",
-};
-
 interface VoiceChoice {
   key: string;
   label: string;
-  name: VoiceName;
   voiceId?: string;
 }
 
 function buildVoiceChoices(options: VoiceOption[]): VoiceChoice[] {
-  const choices: VoiceChoice[] = [{ key: "preset:system", label: "Системный", name: "system" }];
-  for (const option of options) {
-    choices.push({
+  return [
+    { key: "system", label: "Системный" },
+    ...options.map((option) => ({
       key: `voice:${option.id}`,
       label: option.label,
-      name: "system",
       voiceId: option.id,
-    });
-  }
-  choices.push(
-    { key: "preset:male", label: "Мужской", name: "male" },
-    { key: "preset:female", label: "Женский", name: "female" },
-  );
-  return choices;
+    })),
+  ];
 }
 
 type Tab = "notes" | "plans" | "ask";
@@ -314,19 +301,17 @@ function AppInner() {
     const choices = buildVoiceChoices(options);
     const current = voiceSettingsRef.current;
     const index = choices.findIndex((choice) =>
-      choice.voiceId
-        ? choice.voiceId === current.voiceId
-        : !current.voiceId && choice.name === current.name,
+      choice.voiceId ? choice.voiceId === current.voiceId : !current.voiceId,
     );
     const next = choices[(index + 1) % choices.length];
-    const nextSettings: VoiceSettings = { ...current, name: next.name, voiceId: next.voiceId };
+    const nextSettings: VoiceSettings = { ...current, name: "system", voiceId: next.voiceId };
     updateVoiceSettings(nextSettings);
     previewVoice(nextSettings);
   }
 
   const currentVoiceLabel = voiceSettings.voiceId
-    ? voiceOptions.find((option) => option.id === voiceSettings.voiceId)?.label ?? "Системный голос"
-    : VOICE_LABELS[voiceSettings.name];
+    ? voiceOptions.find((option) => option.id === voiceSettings.voiceId)?.label ?? "Системный"
+    : "Системный";
 
   async function toggleAskMic() {
     if (listening) {
@@ -868,9 +853,6 @@ function AppInner() {
               </Pressable>
             )}
           </View>
-          <Text style={styles.voiceListHint}>
-            Голоса TTS: {voiceOptions.length ? voiceOptions.map((option) => option.label).join(" · ") : "не найдены"}
-          </Text>
 
           <ScrollView
             ref={scrollRef}
@@ -1008,9 +990,7 @@ function AppInner() {
               {listening ? "Слушаю… Говори вопрос, текст появится в поле." : interim}
             </Text>
           )}
-          {speaking && (
-            <Text style={styles.speakingHint}>Озвучиваю ответ…</Text>
-          )}
+
         </KeyboardAvoidingView>
       )}
 
