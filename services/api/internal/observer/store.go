@@ -100,11 +100,14 @@ func (s *Store) SetState(key, value string) error { return s.set("state", key, v
 
 // Settings is the resolved observer configuration stored in the database.
 type Settings struct {
-	IntervalMinutes int
-	ReportsEnabled  bool
-	BudgetDailyUSD  float64
-	NextReportAt    time.Time
-	LastReportAt    time.Time
+	IntervalMinutes     int
+	ReportsEnabled      bool
+	BudgetDailyUSD      float64
+	NextReportAt        time.Time
+	LastReportAt        time.Time
+	AdaptiveEnabled     bool
+	IdleIntervalMinutes int
+	BusyIntervalMinutes int
 }
 
 // LoadSettings reads settings applying config defaults for missing keys.
@@ -139,6 +142,21 @@ func (s *Store) LoadSettings(cfg Config) (Settings, error) {
 	} else if ms, err := strconv.ParseInt(raw, 10, 64); err == nil && ms > 0 {
 		out.LastReportAt = time.UnixMilli(ms).UTC()
 	}
+	if raw, err := s.Setting("adaptive_enabled", "false"); err != nil {
+		return out, err
+	} else {
+		out.AdaptiveEnabled = strings.EqualFold(raw, "true") || raw == "1"
+	}
+	if raw, err := s.Setting("idle_interval_minutes", "0"); err != nil {
+		return out, err
+	} else if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		out.IdleIntervalMinutes = n
+	}
+	if raw, err := s.Setting("busy_interval_minutes", "0"); err != nil {
+		return out, err
+	} else if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		out.BusyIntervalMinutes = n
+	}
 	return out, nil
 }
 
@@ -156,5 +174,14 @@ func (s *Store) SaveSettings(st Settings) error {
 	if err := s.SetSetting("next_report_at", strconv.FormatInt(st.NextReportAt.UTC().UnixMilli(), 10)); err != nil {
 		return err
 	}
-	return s.SetSetting("last_report_at", strconv.FormatInt(st.LastReportAt.UTC().UnixMilli(), 10))
+	if err := s.SetSetting("last_report_at", strconv.FormatInt(st.LastReportAt.UTC().UnixMilli(), 10)); err != nil {
+		return err
+	}
+	if err := s.SetSetting("adaptive_enabled", strconv.FormatBool(st.AdaptiveEnabled)); err != nil {
+		return err
+	}
+	if err := s.SetSetting("idle_interval_minutes", strconv.Itoa(st.IdleIntervalMinutes)); err != nil {
+		return err
+	}
+	return s.SetSetting("busy_interval_minutes", strconv.Itoa(st.BusyIntervalMinutes))
 }

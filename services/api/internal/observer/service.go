@@ -18,13 +18,45 @@ var (
 	reDisableReports = regexp.MustCompile(`(?i)(?:отключ|выключ)[а-яa-z]*\s+(?:отчет|отчёт|сводк|рассылк)`)
 	reEnableReports  = regexp.MustCompile(`(?i)(?:включ|возобнов)[а-яa-z]*\s+(?:отчет|отчёт|сводк|рассылк)`)
 	reSendNow        = regexp.MustCompile(`(?i)(?:пришли|отправь|скинь|дай|покажи)\s+(?:мне\s+)?(?:отчет|отчёт|сводк|статус)`)
-	reEveryHours     = regexp.MustCompile(`(?i)(?:раз\s+в|каждые|каждый)\s+(\d+)\s*час(?:а|ов)?`)
+	reEveryHours     = regexp.MustCompile(`(?i)(?:раз\s+в|каждые|каждый)\s+(\d+)\s*(?:час(?:а|ов)?|ч)`)
 	reEveryHour      = regexp.MustCompile(`(?i)(?:раз\s+в|каждый)\s+час`)
 	reEveryMinutes   = regexp.MustCompile(`(?i)(?:раз\s+в|каждые|каждый)\s+(\d+)\s*мин(?:уту|уты|ут)?`)
 	reHalfHour       = regexp.MustCompile(`(?i)раз\s+в\s+полчаса`)
 	reBudget         = regexp.MustCompile(`(?i)бюджет\D{0,16}(\d+(?:[.,]\d+)?)`)
 	reShowSettings   = regexp.MustCompile(`(?i)(?:покажи\s+)?(?:расписан|настройк|какой\s+бюджет|когда\s+.*отчет|когда\s+.*отчёт)`)
+	reAdaptiveClause = regexp.MustCompile(`(?i)(?:если|когда)[^.;]*?(?:раз\s+в\s+полчаса|раз\s+в\s*(\d+)\s*(час(?:а|ов)?|ч|мин(?:уту|уты|ут)?))`)
 )
+
+// parseAdaptiveSchedule extracts intervals from phrases like
+// «если данных нет присылай раз в 6ч а если есть нагрузка то раз в 2ч».
+func parseAdaptiveSchedule(norm string) (idle, busy int, ok bool) {
+	for _, m := range reAdaptiveClause.FindAllStringSubmatch(norm, -1) {
+		clause := m[0]
+		minutes := 0
+		if strings.Contains(clause, "полчаса") {
+			minutes = 30
+		} else if m[1] != "" {
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				continue
+			}
+			minutes = n
+			unit := m[2]
+			if strings.HasPrefix(unit, "ч") || strings.HasPrefix(unit, "час") {
+				minutes *= 60
+			}
+		}
+		if minutes < 1 || minutes > 7*24*60 {
+			continue
+		}
+		if strings.Contains(clause, "нет") || strings.Contains(clause, "пусто") || strings.Contains(clause, "тихо") || strings.Contains(clause, "без нагрузки") {
+			idle = minutes
+		} else if strings.Contains(clause, "нагруз") || strings.Contains(clause, "есть") || strings.Contains(clause, "актив") {
+			busy = minutes
+		}
+	}
+	return idle, busy, idle > 0 || busy > 0
+}
 
 // Service runs the VK channel, scheduler and alert checks.
 type Service struct {
@@ -105,18 +137,63 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		s.log.Error("load observer settings", "err", err)
 		return
 	}
+	if s.adjustAdaptive(ctx, &settings, now) {
+		if err := s.store.SaveSettings(settings); err != nil {
+			s.log.Error("save adaptive observer settings", "err", err)
+		}
+	}
 	if settings.ReportsEnabled && !settings.NextReportAt.IsZero() && !now.Before(settings.NextReportAt) {
 		interval := time.Duration(settings.IntervalMinutes) * time.Minute
 		from := now.Add(-interval)
 		text := s.buildReport(ctx, from, now, now)
 		s.sendText(ctx, s.adminID, text)
 		settings.LastReportAt = now
-		settings.NextReportAt = now.Add(interval)
+		if settings.AdaptiveEnabled {
+			next := settings.IntervalMinutes
+			if s.monitor != nil {
+				if overview, err := s.monitor.Overview(ctx, from, now); err == nil {
+					if overview.Requests > 0 && settings.BusyIntervalMinutes > 0 {
+						next = settings.BusyIntervalMinutes
+					} else if overview.Requests == 0 && settings.IdleIntervalMinutes > 0 {
+						next = settings.IdleIntervalMinutes
+					}
+				}
+			}
+			settings.IntervalMinutes = next
+		}
+		settings.NextReportAt = now.Add(time.Duration(settings.IntervalMinutes) * time.Minute)
 		if err := s.store.SaveSettings(settings); err != nil {
 			s.log.Error("save observer settings after report", "err", err)
 		}
 	}
 	s.checkAlerts(ctx, now, settings)
+}
+
+// adjustAdaptive shortens an idle schedule when user traffic appears. The
+// return value reports whether settings changed and need to be saved.
+func (s *Service) adjustAdaptive(ctx context.Context, settings *Settings, now time.Time) bool {
+	if !settings.ReportsEnabled || !settings.AdaptiveEnabled || s.monitor == nil {
+		return false
+	}
+	if settings.BusyIntervalMinutes <= 0 || settings.IdleIntervalMinutes <= 0 {
+		return false
+	}
+	overview, err := s.monitor.Overview(ctx, now.Add(-s.cfg.AlertWindow), now)
+	if err != nil || overview.Requests <= 0 {
+		return false
+	}
+	desired := settings.BusyIntervalMinutes
+	target := now.Add(time.Duration(desired) * time.Minute)
+	changed := false
+	if settings.IntervalMinutes != desired {
+		settings.IntervalMinutes = desired
+		changed = true
+	}
+	if settings.NextReportAt.IsZero() || settings.NextReportAt.After(target) {
+		settings.NextReportAt = target
+		changed = true
+	}
+	return changed
 }
 
 func (s *Service) checkAlerts(ctx context.Context, now time.Time, settings Settings) {
@@ -192,10 +269,29 @@ func (s *Service) handleMessage(ctx context.Context, msg VKMessage) {
 		s.sendText(ctx, msg.PeerID, summary)
 		return
 	}
+	settingsNote := ""
+	if settings, err := s.store.LoadSettings(s.cfg); err == nil {
+		state := "выключены"
+		if settings.ReportsEnabled {
+			state = "включены"
+		}
+		next := "не запланирован"
+		if !settings.NextReportAt.IsZero() {
+			next = formatLocal(settings.NextReportAt.UTC(), s.loc)
+		}
+		adaptive := "выключено"
+		if settings.AdaptiveEnabled {
+			adaptive = fmt.Sprintf("включено: без нагрузки %s, при нагрузке %s", intervalLabel(settings.IdleIntervalMinutes), intervalLabel(settings.BusyIntervalMinutes))
+		}
+		settingsNote = fmt.Sprintf("Текущие настройки наблюдателя: отчёты %s, интервал %s, адаптивное расписание %s, следующий отчёт %s, дневной бюджет $%.2f. Собственные запросы наблюдателя к LLM не записываются в model_calls note-ai, поэтому нулевые requests в get_overview не означают, что отчётов не было.",
+			state, intervalLabel(settings.IntervalMinutes), adaptive, next, settings.BudgetDailyUSD)
+	}
 	answer, err := s.agent.Run(ctx, fmt.Sprintf(`Вопрос администратора о состоянии сервиса Note AI: %s
 
+%s
+
 Ответь с помощью инструментов мониторинга. Если в вопросе не указан период, используй последние 3 часа (с %s по %s).`,
-		text, now.Add(-3*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)))
+		text, settingsNote, now.Add(-3*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)))
 	if err != nil || strings.TrimSpace(answer) == "" {
 		s.log.Warn("observer agent answer failed", "err", err)
 		s.sendText(ctx, msg.PeerID, "Не удалось получить ответ агента-наблюдателя. Попробуйте позже.")
@@ -204,7 +300,7 @@ func (s *Service) handleMessage(ctx context.Context, msg VKMessage) {
 	s.sendText(ctx, msg.PeerID, answer)
 }
 
-func (s *Service) applyCommand(_ context.Context, text string, now time.Time) (reply string, handled bool, sendNow bool) {
+func (s *Service) applyCommand(ctx context.Context, text string, now time.Time) (reply string, handled bool, sendNow bool) {
 	norm := strings.ToLower(strings.ReplaceAll(text, "ё", "е"))
 	if reDisableReports.MatchString(norm) {
 		settings, err := s.store.LoadSettings(s.cfg)
@@ -236,6 +332,44 @@ func (s *Service) applyCommand(_ context.Context, text string, now time.Time) (r
 	if reSendNow.MatchString(norm) {
 		return "", true, true
 	}
+	if idle, busy, ok := parseAdaptiveSchedule(norm); ok {
+		settings, err := s.store.LoadSettings(s.cfg)
+		if err != nil {
+			return "Не удалось прочитать настройки.", true, false
+		}
+		if settings.IdleIntervalMinutes <= 0 {
+			settings.IdleIntervalMinutes = 360
+		}
+		if settings.BusyIntervalMinutes <= 0 {
+			settings.BusyIntervalMinutes = 120
+		}
+		if idle > 0 {
+			settings.IdleIntervalMinutes = idle
+		}
+		if busy > 0 {
+			settings.BusyIntervalMinutes = busy
+		}
+		if settings.IdleIntervalMinutes < 1 || settings.BusyIntervalMinutes < 1 ||
+			settings.IdleIntervalMinutes > 7*24*60 || settings.BusyIntervalMinutes > 7*24*60 {
+			return "Интервал должен быть от 1 минуты до 7 дней.", true, false
+		}
+		settings.AdaptiveEnabled = true
+		settings.ReportsEnabled = true
+		effective := settings.IdleIntervalMinutes
+		if s.monitor != nil {
+			if overview, err := s.monitor.Overview(ctx, now.Add(-s.cfg.AlertWindow), now); err == nil && overview.Requests > 0 {
+				effective = settings.BusyIntervalMinutes
+			}
+		}
+		settings.IntervalMinutes = effective
+		settings.NextReportAt = now.Add(time.Duration(effective) * time.Minute)
+		if err := s.store.SaveSettings(settings); err != nil {
+			s.log.Error("save adaptive observer settings", "err", err)
+			return "Не удалось сохранить настройки.", true, false
+		}
+		return fmt.Sprintf("Хорошо, адаптивное расписание включено: без нагрузки — %s, при нагрузке — %s. Сейчас выбран интервал %s, следующий отчёт — %s.",
+			intervalLabel(settings.IdleIntervalMinutes), intervalLabel(settings.BusyIntervalMinutes), intervalLabel(effective), formatLocal(settings.NextReportAt, s.loc)), true, false
+	}
 	var intervalMinutes int
 	switch {
 	case reHalfHour.MatchString(norm):
@@ -264,6 +398,7 @@ func (s *Service) applyCommand(_ context.Context, text string, now time.Time) (r
 			return "Не удалось прочитать настройки.", true, false
 		}
 		settings.IntervalMinutes = intervalMinutes
+		settings.AdaptiveEnabled = false
 		settings.ReportsEnabled = true
 		settings.NextReportAt = now.Add(time.Duration(intervalMinutes) * time.Minute)
 		if err := s.store.SaveSettings(settings); err != nil {
@@ -302,8 +437,12 @@ func (s *Service) applyCommand(_ context.Context, text string, now time.Time) (r
 		if settings.ReportsEnabled && !settings.NextReportAt.IsZero() {
 			next = formatLocal(settings.NextReportAt, s.loc)
 		}
-		return fmt.Sprintf("Настройки наблюдателя:\nОтчёты: %s, %s.\nСледующий отчёт: %s.\nДневной бюджет: $%.2f.\nАлерты: ошибок не меньше %d при доле %.0f%% за %d мин, пауза %d мин.",
-			status, intervalLabel(settings.IntervalMinutes), next, settings.BudgetDailyUSD,
+		adaptive := "выключено"
+		if settings.AdaptiveEnabled {
+			adaptive = fmt.Sprintf("включено: без нагрузки %s, при нагрузке %s", intervalLabel(settings.IdleIntervalMinutes), intervalLabel(settings.BusyIntervalMinutes))
+		}
+		return fmt.Sprintf("Настройки наблюдателя:\nОтчёты: %s, %s.\nАдаптивное расписание: %s.\nСледующий отчёт: %s.\nДневной бюджет: $%.2f.\nАлерты: ошибок не меньше %d при доле %.0f%% за %d мин, пауза %d мин.",
+			status, intervalLabel(settings.IntervalMinutes), adaptive, next, settings.BudgetDailyUSD,
 			s.cfg.MinErrors, s.cfg.ErrorRateThreshold*100, int(s.cfg.AlertWindow.Minutes()), int(s.cfg.AlertCooldown.Minutes())), true, false
 	}
 	return "", false, false
