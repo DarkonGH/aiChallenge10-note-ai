@@ -386,5 +386,6 @@ export const styles = StyleSheet.create({
   voiceToggleText: { color: colors.text, fontSize: 13, fontWeight: "600" },
   voiceToggleTextActive: { color: colors.accent },
   askMicBtn: { flex: 0, width: 46, paddingHorizontal: 0, alignSelf: "flex-end" },
+  voiceListHint: { color: colors.muted, fontSize: 11, paddingHorizontal: 16, paddingBottom: 6 },
   speakingHint: { color: colors.accent, fontSize: 12, paddingHorizontal: 16, paddingBottom: 6 },
 });
