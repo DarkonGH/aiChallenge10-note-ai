@@ -1,6 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { fetch as expoFetch } from "expo/fetch";
 import * as SecureStore from "expo-secure-store";
+import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "expo-speech-recognition";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   ActivityIndicator,
@@ -31,11 +32,42 @@ import { describe, formatDate, isAbort } from "./src/format";
 import { AuthView } from "./src/AuthView";
 import { PlansTab } from "./src/PlansTab";
 import { ToolResults } from "./src/ToolResults";
+import { loadVoiceSettings, saveVoiceSettings, speakAnswer, stopSpeaking, type VoiceName, type VoiceSettings } from "./src/voice";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://127.0.0.1:8095";
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? "";
 const TOKEN_KEY = "noteai.token";
 const CONVERSATION_KEY = "noteai.conversation";
+
+function joinSpoken(a: string, b: string): string {
+  return [a.trim(), b.trim()].filter(Boolean).join(" ");
+}
+
+function speechErrorMessage(code: string): string {
+  switch (code) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return "Нужно разрешение на микрофон и распознавание речи";
+    case "no-speech":
+      return "Речь не распознана — попробуй ещё раз";
+    case "network":
+      return "Распознавание речи недоступно без сети";
+    default:
+      return `Не удалось распознать речь${code ? ` (${code})` : ""} — используй микрофон клавиатуры`;
+  }
+}
+
+const VOICE_LABELS: Record<VoiceName, string> = {
+  system: "Системный",
+  male: "Мужской",
+  female: "Женский",
+};
+
+function nextVoiceName(name: VoiceName): VoiceName {
+  if (name === "system") return "male";
+  if (name === "male") return "female";
+  return "system";
+}
 
 type Tab = "notes" | "plans" | "ask";
 type Draft = { title: string; body: string; tags: string };
@@ -103,6 +135,14 @@ function AppInner() {
   const [saving, setSaving] = useState(false);
 
   const [question, setQuestion] = useState("");
+  const [listening, setListening] = useState(false);
+  const listeningRef = useRef(false);
+  const [interim, setInterim] = useState("");
+  const questionBaseRef = useRef("");
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>({ enabled: true, name: "system" });
+  const voiceSettingsRef = useRef<VoiceSettings>({ enabled: true, name: "system" });
+  const [speaking, setSpeaking] = useState(false);
+  const speechTokenRef = useRef(0);
   const [history, setHistory] = useState<ConversationMessage[]>([]);
   const [liveQuestion, setLiveQuestion] = useState("");
   const [conversationId, setConversationId] = useState<number | null>(null);
@@ -140,6 +180,146 @@ function AppInner() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadVoiceSettings().then((settings) => {
+      if (cancelled) return;
+      voiceSettingsRef.current = settings;
+      setVoiceSettings(settings);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      speechTokenRef.current += 1;
+      try {
+        ExpoSpeechRecognitionModule.abort();
+      } catch {
+        /* module unavailable */
+      }
+      void stopSpeaking();
+    };
+  }, []);
+
+  useSpeechRecognitionEvent("result", (event) => {
+    if (!listeningRef.current) return;
+    const text = (event.results?.[0]?.transcript ?? "").trim();
+    if (event.isFinal) {
+      if (text) {
+        const next = joinSpoken(questionBaseRef.current, text);
+        questionBaseRef.current = next;
+        setQuestion(next);
+      }
+      listeningRef.current = false;
+      setInterim("");
+      setListening(false);
+    } else if (text) {
+      setInterim(text);
+      setQuestion(joinSpoken(questionBaseRef.current, text));
+    }
+  });
+
+  useSpeechRecognitionEvent("error", (event) => {
+    if (!listeningRef.current) return;
+    listeningRef.current = false;
+    setListening(false);
+    setInterim("");
+    setAskError(speechErrorMessage(event.error));
+  });
+
+  useSpeechRecognitionEvent("end", () => {
+    if (!listeningRef.current) return;
+    listeningRef.current = false;
+    setListening(false);
+    setInterim("");
+  });
+
+  function stopSpeech() {
+    speechTokenRef.current += 1;
+    setSpeaking(false);
+    void stopSpeaking();
+  }
+
+  async function speakFinal(text: string) {
+    const token = ++speechTokenRef.current;
+    setSpeaking(true);
+    await speakAnswer(text, voiceSettingsRef.current, {
+      cancelled: () => speechTokenRef.current !== token,
+      onStart: () => {
+        if (speechTokenRef.current === token) setSpeaking(true);
+      },
+      onDone: () => {
+        if (speechTokenRef.current === token) setSpeaking(false);
+      },
+      onError: () => {
+        if (speechTokenRef.current === token) setSpeaking(false);
+      },
+    });
+    if (speechTokenRef.current === token && voiceSettingsRef.current.enabled && text.trim()) {
+      // Speech.speak may be asynchronous and not invoke onDone on some
+      // devices; keep the speaking flag until stopped or the next question.
+    }
+  }
+
+  function updateVoiceSettings(next: VoiceSettings) {
+    voiceSettingsRef.current = next;
+    setVoiceSettings(next);
+    void saveVoiceSettings(next);
+  }
+
+  function toggleVoiceEnabled() {
+    updateVoiceSettings({ ...voiceSettingsRef.current, enabled: !voiceSettingsRef.current.enabled });
+    if (voiceSettingsRef.current.enabled === false) stopSpeech();
+  }
+
+  function cycleVoice() {
+    updateVoiceSettings({ ...voiceSettingsRef.current, name: nextVoiceName(voiceSettingsRef.current.name) });
+  }
+
+  async function toggleAskMic() {
+    if (listening) {
+      try {
+        ExpoSpeechRecognitionModule.stop();
+      } catch {
+        /* module unavailable */
+      }
+      listeningRef.current = false;
+      setListening(false);
+      setInterim("");
+      return;
+    }
+    setAskError(null);
+    stopSpeech();
+    try {
+      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!permission.granted) {
+        setAskError("Нужно разрешение на микрофон и распознавание речи");
+        return;
+      }
+      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+        setAskError("Распознавание речи недоступно на этом устройстве — используй микрофон клавиатуры");
+        return;
+      }
+      questionBaseRef.current = question;
+      setInterim("");
+      listeningRef.current = true;
+      ExpoSpeechRecognitionModule.start({
+        lang: "ru-RU",
+        interimResults: true,
+        continuous: false,
+        addsPunctuation: true,
+      });
+      setListening(true);
+    } catch (e) {
+      listeningRef.current = false;
+      setListening(false);
+      setAskError(describe(e));
+    }
+  }
 
   useEffect(() => {
     if (!tokenLoaded) return;
@@ -391,6 +571,17 @@ function AppInner() {
 
   function newDialog() {
     if (streaming) abortRef.current?.abort();
+    stopSpeech();
+    if (listening) {
+      try {
+        ExpoSpeechRecognitionModule.stop();
+      } catch {
+        /* module unavailable */
+      }
+      listeningRef.current = false;
+      setListening(false);
+      setInterim("");
+    }
     rememberConversation(null);
     setHistory([]);
     setLiveQuestion("");
@@ -405,6 +596,17 @@ function AppInner() {
   async function ask() {
     const text = question.trim();
     if (!text || streaming) return;
+    if (listening) {
+      try {
+        ExpoSpeechRecognitionModule.stop();
+      } catch {
+        /* module unavailable */
+      }
+      listeningRef.current = false;
+      setListening(false);
+      setInterim("");
+    }
+    stopSpeech();
     setQuestion("");
     setLiveQuestion(text);
     setAnswer("");
@@ -415,6 +617,8 @@ function AppInner() {
     setPending(null);
     setStreaming(true);
     let needsConfirm = false;
+    let sawDone = false;
+    let answerText = "";
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -423,6 +627,8 @@ function AppInner() {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "confirm_required") needsConfirm = true;
+          if (event.type === "delta") answerText += event.text;
+          if (event.type === "done") sawDone = true;
           applyAgentEvent(event);
         },
       });
@@ -431,17 +637,23 @@ function AppInner() {
     } finally {
       setStreaming(false);
       abortRef.current = null;
-      if (!needsConfirm) await finishTurn();
+      if (!needsConfirm) {
+        if (sawDone && answerText.trim()) void speakFinal(answerText);
+        await finishTurn();
+      }
     }
   }
 
   async function confirmAction(approve: boolean) {
     if (!pending || streaming) return;
+    stopSpeech();
     const action = pending;
     setPending(null);
     setAskError(null);
     setStreaming(true);
     let needsConfirm = false;
+    let sawDone = false;
+    let answerText = "";
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -449,6 +661,8 @@ function AppInner() {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "confirm_required") needsConfirm = true;
+          if (event.type === "delta") answerText += event.text;
+          if (event.type === "done") sawDone = true;
           applyAgentEvent(event);
         },
       });
@@ -458,12 +672,16 @@ function AppInner() {
       setStreaming(false);
       abortRef.current = null;
       if (approve) void load(query.trim());
-      if (!needsConfirm) await finishTurn();
+      if (!needsConfirm) {
+        if (sawDone && answerText.trim()) void speakFinal(answerText);
+        await finishTurn();
+      }
     }
   }
 
   function stopStream() {
     abortRef.current?.abort();
+    stopSpeech();
   }
 
   if (!tokenLoaded || (checking && !user)) {
@@ -581,6 +799,25 @@ function AppInner() {
             )}
           </View>
 
+          <View style={styles.voiceRow}>
+            <Pressable
+              style={[styles.voiceToggle, voiceSettings.enabled && styles.voiceToggleActive]}
+              onPress={toggleVoiceEnabled}
+            >
+              <Text style={[styles.voiceToggleText, voiceSettings.enabled && styles.voiceToggleTextActive]}>
+                {voiceSettings.enabled ? "🔊 Озвучка: вкл" : "🔇 Озвучка: выкл"}
+              </Text>
+            </Pressable>
+            <Pressable style={styles.voiceToggle} onPress={cycleVoice}>
+              <Text style={styles.voiceToggleText}>Голос: {VOICE_LABELS[voiceSettings.name]}</Text>
+            </Pressable>
+            {speaking && (
+              <Pressable style={styles.voiceToggle} onPress={stopSpeech}>
+                <Text style={styles.voiceToggleText}>■ Остановить голос</Text>
+              </Pressable>
+            )}
+          </View>
+
           <ScrollView
             ref={scrollRef}
             style={styles.flex}
@@ -676,12 +913,26 @@ function AppInner() {
           </ScrollView>
 
           <View style={[styles.askRow, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+            <Pressable
+              style={[styles.micBtn, styles.askMicBtn, listening && styles.micBtnActive]}
+              onPress={() => void toggleAskMic()}
+              accessibilityLabel={listening ? "Остановить голосовой ввод" : "Голосовой ввод вопроса"}
+            >
+              <Text style={[styles.micBtnText, listening && styles.micBtnTextActive]}>
+                {listening ? "■" : "🎙"}
+              </Text>
+            </Pressable>
             <TextInput
               style={[styles.input, styles.askInput]}
               placeholder="что у меня на этой неделе?"
               placeholderTextColor={colors.faint}
               value={question}
-              onChangeText={setQuestion}
+              onChangeText={(text) => {
+                setQuestion(text);
+                questionBaseRef.current = text;
+                if (listening) setInterim("");
+              }}
+              editable={!listening}
               multiline
             />
             {streaming ? (
@@ -698,6 +949,14 @@ function AppInner() {
               </Pressable>
             )}
           </View>
+          {(listening || interim) && (
+            <Text style={styles.speakingHint}>
+              {listening ? "Слушаю… Говори вопрос, текст появится в поле." : interim}
+            </Text>
+          )}
+          {speaking && (
+            <Text style={styles.speakingHint}>Озвучиваю ответ…</Text>
+          )}
         </KeyboardAvoidingView>
       )}
 

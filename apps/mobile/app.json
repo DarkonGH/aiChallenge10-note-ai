@@ -2,7 +2,7 @@
   "expo": {
     "name": "Note AI",
     "slug": "noteai",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.darkongh.noteai",
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
         "backgroundColor": "#0b0e14",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -45,8 +45,8 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Note AI использует микрофон, чтобы надиктовать план.",
-          "speechRecognitionPermission": "Note AI распознаёт речь, чтобы превратить её в текст плана.",
+          "microphonePermission": "Note AI использует микрофон, чтобы задавать вопросы и надиктовывать планы.",
+          "speechRecognitionPermission": "Note AI распознаёт речь, чтобы превратить её в вопрос или текст плана.",
           "androidSpeechServicePackages": [
             "com.google.android.googlequicksearchbox",
             "com.google.android.as"

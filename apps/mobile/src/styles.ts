@@ -363,4 +363,28 @@ export const styles = StyleSheet.create({
   },
   micBtnText: { color: colors.text, fontSize: 14, fontWeight: "600" },
   micBtnTextActive: { color: colors.danger },
+
+  // Voice Ask AI controls
+  voiceRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  voiceToggle: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  voiceToggleActive: {
+    borderColor: colors.accent,
+    backgroundColor: "rgba(110,185,255,0.12)",
+  },
+  voiceToggleText: { color: colors.text, fontSize: 13, fontWeight: "600" },
+  voiceToggleTextActive: { color: colors.accent },
+  askMicBtn: { flex: 0, width: 46, paddingHorizontal: 0, alignSelf: "flex-end" },
+  speakingHint: { color: colors.accent, fontSize: 12, paddingHorizontal: 16, paddingBottom: 6 },
 });
