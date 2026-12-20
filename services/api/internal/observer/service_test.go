@@ -54,6 +54,24 @@ func TestCommandsScheduleBudgetAndToggle(t *testing.T) {
 		t.Fatalf("next report diff: %v", diff)
 	}
 
+	// Short form «раз в 4ч» and «каждые 4ч» must also be understood.
+	for _, phrase := range []string{"делай раз в 4ч", "каждые 4 ч"} {
+		reply, handled, sendNow = svc.applyCommand(context.Background(), phrase, now)
+		if !handled || sendNow || !strings.Contains(reply, "раз в 4 ч") {
+			t.Fatalf("short schedule %q: reply=%q handled=%v sendNow=%v", phrase, reply, handled, sendNow)
+		}
+		settings, err = st.LoadSettings(svc.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if settings.IntervalMinutes != 240 || !settings.ReportsEnabled {
+			t.Fatalf("short schedule %q settings: %+v", phrase, settings)
+		}
+		if diff := settings.NextReportAt.Sub(now); diff != 4*time.Hour {
+			t.Fatalf("short schedule %q next diff: %v", phrase, diff)
+		}
+	}
+
 	reply, handled, _ = svc.applyCommand(context.Background(), "каждые 30 минут", now)
 	if !handled || !strings.Contains(reply, "30 мин") {
 		t.Fatalf("minutes reply: %q", reply)
@@ -407,5 +425,90 @@ func TestNginxOutageAlertAndRecoveryWhileAPIHealthy(t *testing.T) {
 	}
 	if v, _ := st.State("nginx_down_since", ""); v != "" {
 		t.Fatalf("nginx down state not cleared: %q", v)
+	}
+}
+
+func TestAdaptiveScheduleCommandAndTick(t *testing.T) {
+	svc, st := testService(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	reply, handled, sendNow := svc.applyCommand(context.Background(),
+		"если данных нет присылай раз в 6ч а если есть нагрузка то раз в 2ч", now)
+	if !handled || sendNow {
+		t.Fatalf("adaptive command: handled=%v sendNow=%v reply=%q", handled, sendNow, reply)
+	}
+	if !strings.Contains(reply, "без нагрузки — раз в 6 ч") || !strings.Contains(reply, "при нагрузке — раз в 2 ч") {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+	settings, err := st.LoadSettings(svc.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.AdaptiveEnabled || settings.IdleIntervalMinutes != 360 || settings.BusyIntervalMinutes != 120 {
+		t.Fatalf("unexpected adaptive settings: %+v", settings)
+	}
+	if settings.IntervalMinutes != 360 || settings.NextReportAt.Sub(now) != 6*time.Hour {
+		t.Fatalf("unexpected initial adaptive schedule: %+v", settings)
+	}
+
+	var (
+		mu       sync.Mutex
+		requests = 5
+	)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/monitor/overview" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			return
+		}
+		mu.Lock()
+		n := requests
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"requests": n, "errors": 0, "error_rate": 0})
+	}))
+	defer fake.Close()
+	svc.monitor = NewMonitorClient(fake.URL, "obs", time.Second)
+
+	// A scheduled report with traffic in its window switches next interval to 2h.
+	settings.NextReportAt = now
+	settings.IntervalMinutes = 360
+	if err := st.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	svc.tick(context.Background(), now)
+	settings, _ = st.LoadSettings(svc.cfg)
+	if settings.IntervalMinutes != 120 || settings.NextReportAt.Sub(now) != 2*time.Hour {
+		t.Fatalf("after busy report: %+v", settings)
+	}
+
+	// No traffic in the next 2h window switches the next interval back to 6h.
+	mu.Lock()
+	requests = 0
+	mu.Unlock()
+	later := now.Add(2 * time.Hour)
+	svc.tick(context.Background(), later)
+	settings, _ = st.LoadSettings(svc.cfg)
+	if settings.IntervalMinutes != 360 || settings.NextReportAt.Sub(later) != 6*time.Hour {
+		t.Fatalf("after idle report: %+v", settings)
+	}
+
+	// Traffic appearing before an idle report shortens the wait to 2h.
+	mu.Lock()
+	requests = 3
+	mu.Unlock()
+	soon := later.Add(10 * time.Minute)
+	svc.tick(context.Background(), soon)
+	settings, _ = st.LoadSettings(svc.cfg)
+	if settings.IntervalMinutes != 120 || settings.NextReportAt.Sub(soon) != 2*time.Hour {
+		t.Fatalf("traffic should shorten idle schedule: %+v", settings)
+	}
+
+	// A manual interval command turns adaptive mode off.
+	if _, handled, _ = svc.applyCommand(context.Background(), "раз в 3 часа", now); !handled {
+		t.Fatal("manual schedule not handled")
+	}
+	settings, _ = st.LoadSettings(svc.cfg)
+	if settings.AdaptiveEnabled || settings.IntervalMinutes != 180 {
+		t.Fatalf("manual schedule should disable adaptive: %+v", settings)
 	}
 }
