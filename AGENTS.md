@@ -119,19 +119,31 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   доступен только локально; nginx отдаёт снаружи `404`. Стек —
   VictoriaMetrics + node_exporter + Grafana, разворачивается Ansible в теге
   `provision`; алертов/vmalert пока нет. Observer проверяет доступность
-  note-ai напрямую через `OBSERVER_HEALTH_URL` (не через monitor API), шлёт
-  VK-алерт при падении и сообщение о восстановлении, а в простое не вызывает
-  LLM/инструменты; состояние `service_down_since` хранится в `observer.db`.
+  напрямую через VictoriaMetrics (`OBSERVER_VM_URL`, по умолчанию
+  `http://127.0.0.1:8428`, не через monitor API): note-ai — метрика
+  `up{job="note-ai"}`, nginx — `node_systemd_unit_state{job="node",name="nginx.service",state="active"}`.
+  HTTP 200 (`OBSERVER_HEALTH_URL` / `OBSERVER_NGINX_URL`) проверяется только
+  после того, как метрика равна 1; при 0 HTTP не вызывается, при
+  недоступности/пустой метрике — WARN и без алерта. Алерт отправляется после
+  `OBSERVER_HEALTH_FAIL_THRESHOLD` (по умолчанию 3) подряд плохих проверок,
+  VK-алерт один раз и сообщение о восстановлении; состояние
+  `service_down_since`/`nginx_down_since` и счётчики — в `observer.db`; в
+  простое LLM/инструменты не вызываются.
   Адаптивное расписание: VK-фраза «если данных нет присылай раз в 6ч а если
   есть нагрузка то раз в 2ч» включает `adaptive_enabled` (idle/busy минуты в
   `observer.db`); при запросах в окне алертов/отчётном периоде интервал
   сокращается до busy (2ч), без запросов — idle (6ч); ручной интервал
-  выключает адаптивность. Короткие формы вроде «раз в 4ч» поддержаны;
-  свободный вопрос получает текущие настройки observer в промпте.
-  Так же независимо проверяется nginx по `OBSERVER_NGINX_URL` (пусто —
-  проверка выключена): алерты/восстановление с состоянием `nginx_down_since`
-  и детерминированная сводка без LLM. В Grafana есть панель доступности
-  systemd-юнитов `note-ai.service`/`nginx.service` (`node_systemd_unit_state`).
+  выключает адаптивность. Короткие формы вроде «раз в 4ч», «раз в день»,
+  «еженедельно» поддержаны; свободный вопрос получает текущие настройки
+  observer в промпте. У агента observer есть инструменты `get_schedule` и
+  `set_schedule` (изменения логируются old/new с source): он может менять
+  интервал (1..10080 мин), адаптивный режим, idle/busy и `reports_enabled`.
+  Изменения расписания из regex-команд и агента идут через общий
+  `applyScheduleUpdate`. Так же независимо проверяется nginx по
+  `OBSERVER_NGINX_URL` (пусто — проверка выключена): алерты/восстановление с
+  состоянием `nginx_down_since` и детерминированная сводка без LLM. В Grafana
+  есть панель доступности systemd-юнитов `note-ai.service`/`nginx.service`
+  (`node_systemd_unit_state`).
 - Инструмент observer `query_metrics` возвращает не сырой ответ VM, а
   сводку серий (`samples`, `min/max`, `min_at/max_at`, `first/last`,
   `changes`, до 120 точек); шаг по умолчанию `30s`, а промпт требует
@@ -149,7 +161,7 @@ npm run dev:web          # http://127.0.0.1:5173, /api проксируется 
   `checkout@v4` на SHA-256-репозиториях падает.
 - Go в `services/api/go.mod` требует **1.26**; в workflow `go-version: "1.26"`.
 - Путь с символом `#` (`aiChallenge#10`) ломает Vite/Rollup — проект живёт в
-  `/Users/dpetrov/projects/note-ai`.
+  `/Users/dpetrov/aiChallenge#10/note-ai`.
 - Деплой и провижининг VPS — **только через Ansible из GitHub Actions**
   (`deploy/ansible/playbook.yml`, теги `provision` и `release`); локальных
   скриптов провижининга нет.
