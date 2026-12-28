@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"noteai/internal/llm"
 )
 
 func testService(t *testing.T) (*Service, *Store) {
@@ -894,4 +896,212 @@ func TestAdaptiveScheduleCommandAndTick(t *testing.T) {
 	if settings.AdaptiveEnabled || settings.IntervalMinutes != 180 {
 		t.Fatalf("manual schedule should disable adaptive: %+v", settings)
 	}
+}
+
+func TestClassifyLLMErrorDoesNotLeakSecrets(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		status = http.StatusUnauthorized
+	)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		code := status
+		mu.Unlock()
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("provider-raw-body-secret sk-secret-key-should-not-leak"))
+	}))
+	defer fake.Close()
+
+	client := llm.New(fake.URL, "sk-secret-key-should-not-leak", "test-model", time.Second)
+	client.MaxAttempts = 1
+	cases := []struct {
+		status int
+		want   string
+	}{
+		{http.StatusUnauthorized, "отклонил ключ API (HTTP 401)"},
+		{http.StatusForbidden, "отклонил ключ API (HTTP 403)"},
+		{http.StatusPaymentRequired, "закончились средства или лимит оплаты (HTTP 402)"},
+		{http.StatusTooManyRequests, "ограничил запросы или квоту (HTTP 429)"},
+		{http.StatusInternalServerError, "временно недоступен (HTTP 500)"},
+		{http.StatusServiceUnavailable, "временно недоступен (HTTP 503)"},
+	}
+	for _, tc := range cases {
+		mu.Lock()
+		status = tc.status
+		mu.Unlock()
+		err := client.Stream(context.Background(), []llm.Message{{Role: "user", Content: "hi"}}, func(string) error { return nil })
+		if err == nil {
+			t.Fatalf("status %d: expected error", tc.status)
+		}
+		reason := classifyLLMError(err)
+		if !strings.Contains(reason, tc.want) {
+			t.Fatalf("status %d: reason %q does not contain %q", tc.status, reason, tc.want)
+		}
+		if strings.Contains(reason, "provider-raw-body-secret") || strings.Contains(reason, "sk-secret-key") {
+			t.Fatalf("status %d: reason leaked secret/raw body: %q", tc.status, reason)
+		}
+	}
+}
+
+func TestLLMFailureAlertsOnceAndRecovers(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "observer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var (
+		mu         sync.Mutex
+		llmStatus  = http.StatusUnauthorized
+		vkMessages []string
+	)
+	const secretKey = "sk-observer-secret-key"
+	const providerMarker = "provider-raw-body-secret"
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/query":
+			writeVMValue(w, "1")
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/monitor/overview":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"requests":2,"errors":0,"error_rate":0,"retries":0,"cost_usd":0.01,"tokens":{"prompt":10,"completion":5,"total":15},"avg_duration_ms":100,"p95_duration_ms":200}`))
+		case "/api/v1/monitor/requests":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		case "/chat/completions":
+			// Check the secret is only sent in the Authorization header.
+			if r.Header.Get("Authorization") != "Bearer "+secretKey {
+				t.Errorf("unexpected authorization header")
+			}
+			mu.Lock()
+			code := llmStatus
+			mu.Unlock()
+			if code != http.StatusOK {
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(providerMarker + " " + secretKey))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Короткий ответ LLM\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		case "/messages.send":
+			_ = r.ParseForm()
+			mu.Lock()
+			vkMessages = append(vkMessages, r.Form.Get("message"))
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"response":1}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	cfg := Config{
+		APIURL:              fake.URL,
+		HealthURL:           fake.URL + "/healthz",
+		VMURL:               fake.URL,
+		HealthTimeout:       time.Second,
+		HealthFailThreshold: 3,
+		Token:               "obs",
+		VKAPIToken:          "vk-token",
+		VKGroupID:           "1",
+		VKAdminUserID:       "42",
+		VKAPIBase:           fake.URL,
+		Timezone:            "Europe/Moscow",
+		AlertWindow:         5 * time.Minute,
+		ErrorRateThreshold:  0.2,
+		MinErrors:           3,
+		AlertCooldown:       30 * time.Minute,
+		DefaultIntervalMin:  180,
+		DefaultBudgetUSD:    1.0,
+		LLMTimeout:          time.Second,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	llmClient := llm.New(fake.URL, secretKey, "test-model", time.Second)
+	llmClient.MaxAttempts = 1
+	agent := &Agent{LLM: llmClient, Monitor: NewMonitorClient(fake.URL, "obs", time.Second), Store: st, Config: cfg, Loc: time.UTC, Log: logger}
+	vk := NewVKClient(cfg.VKAPIToken, cfg.VKGroupID, cfg.VKAPIBase, time.Second)
+	svc := NewService(cfg, st, NewMonitorClient(fake.URL, "obs", time.Second), agent, vk, logger)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	report := svc.buildReport(context.Background(), now.Add(-time.Hour), now, now)
+	if !strings.Contains(report, "⚠️ Сводка сформирована без LLM:") || !strings.Contains(report, "отклонил ключ API (HTTP 401)") {
+		t.Fatalf("bad fallback report: %q", report)
+	}
+	if !strings.Contains(report, "Запросов к моделям: 2") {
+		t.Fatalf("fallback report should still include metrics: %q", report)
+	}
+	if strings.Contains(report, secretKey) || strings.Contains(report, providerMarker) {
+		t.Fatalf("fallback report leaked secret/raw body: %q", report)
+	}
+
+	mu.Lock()
+	if len(vkMessages) != 1 {
+		t.Fatalf("want one LLM alert, got %d: %v", len(vkMessages), vkMessages)
+	}
+	alert := vkMessages[0]
+	if !strings.Contains(alert, "⚠️ LLM недоступна:") || !strings.Contains(alert, "HTTP 401") {
+		t.Fatalf("bad LLM alert: %q", alert)
+	}
+	if strings.Contains(alert, secretKey) || strings.Contains(alert, providerMarker) {
+		t.Fatalf("LLM alert leaked secret/raw body: %q", alert)
+	}
+	mu.Unlock()
+	if v, _ := st.State(llmDownSinceStateKey, ""); v == "" {
+		t.Fatal("llm_down_since not saved")
+	}
+	if v, _ := st.State(llmLastAlertStateKey, ""); v == "" {
+		t.Fatal("llm_last_alert_at not saved")
+	}
+
+	// Repeated failures within the cooldown do not spam VK with new alerts.
+	svc.buildReport(context.Background(), now.Add(-time.Hour), now.Add(5*time.Minute), now.Add(5*time.Minute))
+	mu.Lock()
+	if len(vkMessages) != 1 {
+		t.Fatalf("LLM alert must be deduplicated/cooldown, got %d: %v", len(vkMessages), vkMessages)
+	}
+	mu.Unlock()
+
+	// A free-form admin question also reports the concrete reason (no raw body).
+	svc.handleMessage(context.Background(), VKMessage{PeerID: 42, FromID: 42, Text: "как дела?"})
+	mu.Lock()
+	if len(vkMessages) != 2 {
+		t.Fatalf("want alert + direct question failure reply, got %d: %v", len(vkMessages), vkMessages)
+	}
+	direct := vkMessages[1]
+	if !strings.Contains(direct, "Не удалось получить ответ агента-наблюдателя:") || !strings.Contains(direct, "HTTP 401") {
+		t.Fatalf("bad direct LLM failure reply: %q", direct)
+	}
+	if strings.Contains(direct, secretKey) || strings.Contains(direct, providerMarker) {
+		t.Fatalf("direct reply leaked secret/raw body: %q", direct)
+	}
+	mu.Unlock()
+
+	// Recovery is reported once after the next successful LLM call.
+	mu.Lock()
+	llmStatus = http.StatusOK
+	mu.Unlock()
+	recovered := svc.buildReport(context.Background(), now.Add(-time.Hour), now.Add(10*time.Minute), now.Add(10*time.Minute))
+	if !strings.Contains(recovered, "Короткий ответ LLM") || strings.Contains(recovered, "без LLM") {
+		t.Fatalf("bad recovered report: %q", recovered)
+	}
+	mu.Lock()
+	if len(vkMessages) != 3 || !strings.Contains(vkMessages[2], "✅ LLM снова доступна") {
+		t.Fatalf("want one recovery message, got %d: %v", len(vkMessages), vkMessages)
+	}
+	mu.Unlock()
+	if v, _ := st.State(llmDownSinceStateKey, ""); v != "" {
+		t.Fatalf("llm_down_since not cleared: %q", v)
+	}
+	if v, _ := st.State(llmLastAlertStateKey, ""); v != "" {
+		t.Fatalf("llm_last_alert_at not cleared: %q", v)
+	}
+
+	svc.buildReport(context.Background(), now.Add(-time.Hour), now.Add(20*time.Minute), now.Add(20*time.Minute))
+	mu.Lock()
+	if len(vkMessages) != 3 {
+		t.Fatalf("recovery must be sent once, got %d: %v", len(vkMessages), vkMessages)
+	}
+	mu.Unlock()
 }

@@ -300,11 +300,12 @@ func (s *Service) handleMessage(ctx context.Context, msg VKMessage) {
 
 Ответь с помощью инструментов мониторинга. Если в вопросе не указан период, используй последние 3 часа (с %s по %s).`,
 		text, settingsNote, now.Add(-3*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)))
-	if err != nil || strings.TrimSpace(answer) == "" {
-		s.log.Warn("observer agent answer failed", "err", err)
-		s.sendText(ctx, msg.PeerID, "Не удалось получить ответ агента-наблюдателя. Попробуйте позже.")
+	if resultErr := agentResultError(err, answer); resultErr != nil {
+		reason := s.handleLLMFailure(ctx, now, resultErr, false)
+		s.sendText(ctx, msg.PeerID, fmt.Sprintf("⚠️ Не удалось получить ответ агента-наблюдателя: %s. Попробуйте позже.", reason))
 		return
 	}
+	s.handleLLMSuccess(ctx, now)
 	s.sendText(ctx, msg.PeerID, answer)
 }
 
@@ -480,11 +481,12 @@ func (s *Service) buildReport(ctx context.Context, from, to, now time.Time) stri
 		from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	if s.agent != nil && s.agent.LLM != nil {
 		answer, err := s.agent.Run(ctx, prompt)
-		if err == nil && strings.TrimSpace(answer) != "" {
+		if resultErr := agentResultError(err, answer); resultErr == nil {
+			s.handleLLMSuccess(ctx, now)
 			return header + "\n" + strings.TrimSpace(answer)
-		}
-		if err != nil {
-			s.log.Warn("observer report agent failed, using fallback", "err", err)
+		} else {
+			reason := s.handleLLMFailure(ctx, now, resultErr, true)
+			return header + "\n⚠️ Сводка сформирована без LLM: " + reason + ".\n\n" + s.fallbackSummary(ctx, from, to)
 		}
 	}
 	return header + "\n" + s.fallbackSummary(ctx, from, to)
