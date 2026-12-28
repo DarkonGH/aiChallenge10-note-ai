@@ -33,7 +33,7 @@ func main() {
 	if err != nil {
 		loc = time.UTC
 	}
-	agent := &observer.Agent{LLM: llmClient, Monitor: monitorClient, Loc: loc}
+	agent := &observer.Agent{LLM: llmClient, Monitor: monitorClient, Store: store, Config: cfg, Loc: loc, Log: logger}
 	vkClient := observer.NewVKClient(cfg.VKAPIToken, cfg.VKGroupID, cfg.VKAPIBase, 40*time.Second)
 	svc := observer.NewService(cfg, store, monitorClient, agent, vkClient, logger)
 

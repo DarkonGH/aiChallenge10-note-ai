@@ -231,6 +231,16 @@ func retryable(err error) bool {
 	return true
 }
 
+// StatusCode returns the provider HTTP status carried by an LLM request
+// error, if the failure came from a non-200 response.
+func StatusCode(err error) (int, bool) {
+	var he *httpError
+	if errors.As(err, &he) {
+		return he.Status, true
+	}
+	return 0, false
+}
+
 // UserMessage maps transport and provider failures to a short, actionable
 // Russian message that is safe to show in the UI.
 func UserMessage(err error) string {

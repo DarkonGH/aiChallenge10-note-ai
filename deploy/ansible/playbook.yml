@@ -65,6 +65,7 @@
     noteai_observer_alert_cooldown_minutes: 30
     noteai_observer_default_interval_minutes: 180
     noteai_observer_default_budget_usd: 1.0
+    noteai_observer_health_fail_threshold: 3
 
     victoriametrics_version: "1.158.0"
     victoriametrics_retention: "7d"

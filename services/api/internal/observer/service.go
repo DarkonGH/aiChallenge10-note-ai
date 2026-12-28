@@ -22,6 +22,8 @@ var (
 	reEveryHour      = regexp.MustCompile(`(?i)(?:раз\s+в|каждый)\s+час`)
 	reEveryMinutes   = regexp.MustCompile(`(?i)(?:раз\s+в|каждые|каждый)\s+(\d+)\s*мин(?:уту|уты|ут)?`)
 	reHalfHour       = regexp.MustCompile(`(?i)раз\s+в\s+полчаса`)
+	reEveryDay       = regexp.MustCompile(`(?i)(?:раз\s+в\s+(?:день|сутки)|каждый\s+день|ежедневно)`)
+	reEveryWeek      = regexp.MustCompile(`(?i)(?:раз\s+в\s+неделю|каждую\s+неделю|еженедельно)`)
 	reBudget         = regexp.MustCompile(`(?i)бюджет\D{0,16}(\d+(?:[.,]\d+)?)`)
 	reShowSettings   = regexp.MustCompile(`(?i)(?:покажи\s+)?(?:расписан|настройк|какой\s+бюджет|когда\s+.*отчет|когда\s+.*отчёт)`)
 	reAdaptiveClause = regexp.MustCompile(`(?i)(?:если|когда)[^.;]*?(?:раз\s+в\s+полчаса|раз\s+в\s*(\d+)\s*(час(?:а|ов)?|ч|мин(?:уту|уты|ут)?))`)
@@ -63,6 +65,7 @@ type Service struct {
 	cfg     Config
 	store   *Store
 	monitor *MonitorClient
+	vm      *VMClient
 	agent   *Agent
 	vk      *VKClient
 	loc     *time.Location
@@ -77,10 +80,15 @@ func NewService(cfg Config, store *Store, monitorClient *MonitorClient, agent *A
 		loc = time.UTC
 	}
 	adminID, _ := strconv.ParseInt(strings.TrimSpace(cfg.VKAdminUserID), 10, 64)
+	vmURL := strings.TrimSpace(cfg.VMURL)
+	if vmURL == "" {
+		vmURL = "http://127.0.0.1:8428"
+	}
 	return &Service{
 		cfg:     cfg,
 		store:   store,
 		monitor: monitorClient,
+		vm:      NewVMClient(vmURL, cfg.HealthTimeout),
 		agent:   agent,
 		vk:      vk,
 		loc:     loc,
@@ -292,38 +300,33 @@ func (s *Service) handleMessage(ctx context.Context, msg VKMessage) {
 
 Ответь с помощью инструментов мониторинга. Если в вопросе не указан период, используй последние 3 часа (с %s по %s).`,
 		text, settingsNote, now.Add(-3*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339)))
-	if err != nil || strings.TrimSpace(answer) == "" {
-		s.log.Warn("observer agent answer failed", "err", err)
-		s.sendText(ctx, msg.PeerID, "Не удалось получить ответ агента-наблюдателя. Попробуйте позже.")
+	if resultErr := agentResultError(err, answer); resultErr != nil {
+		reason := s.handleLLMFailure(ctx, now, resultErr, false)
+		s.sendText(ctx, msg.PeerID, fmt.Sprintf("⚠️ Не удалось получить ответ агента-наблюдателя: %s. Попробуйте позже.", reason))
 		return
 	}
+	s.handleLLMSuccess(ctx, now)
 	s.sendText(ctx, msg.PeerID, answer)
 }
 
 func (s *Service) applyCommand(ctx context.Context, text string, now time.Time) (reply string, handled bool, sendNow bool) {
 	norm := strings.ToLower(strings.ReplaceAll(text, "ё", "е"))
 	if reDisableReports.MatchString(norm) {
-		settings, err := s.store.LoadSettings(s.cfg)
-		if err != nil {
-			return "Не удалось прочитать настройки.", true, false
-		}
-		settings.ReportsEnabled = false
-		if err := s.store.SaveSettings(settings); err != nil {
+		if _, err := applyScheduleUpdate(ctx, s.store, s.cfg, s.monitor, s.loc, s.log, now, scheduleUpdate{
+			ReportsEnabled: boolPtr(false),
+			Source:         "command",
+		}); err != nil {
 			s.log.Error("save observer settings", "err", err)
 			return "Не удалось сохранить настройки.", true, false
 		}
 		return "Отчёты по расписанию отключены. Включить снова: «включи отчёты».", true, false
 	}
 	if reEnableReports.MatchString(norm) {
-		settings, err := s.store.LoadSettings(s.cfg)
+		settings, err := applyScheduleUpdate(ctx, s.store, s.cfg, s.monitor, s.loc, s.log, now, scheduleUpdate{
+			ReportsEnabled: boolPtr(true),
+			Source:         "command",
+		})
 		if err != nil {
-			return "Не удалось прочитать настройки.", true, false
-		}
-		settings.ReportsEnabled = true
-		if settings.NextReportAt.IsZero() || settings.NextReportAt.Before(now) {
-			settings.NextReportAt = now.Add(time.Duration(settings.IntervalMinutes) * time.Minute)
-		}
-		if err := s.store.SaveSettings(settings); err != nil {
 			s.log.Error("save observer settings", "err", err)
 			return "Не удалось сохранить настройки.", true, false
 		}
@@ -333,42 +336,27 @@ func (s *Service) applyCommand(ctx context.Context, text string, now time.Time) 
 		return "", true, true
 	}
 	if idle, busy, ok := parseAdaptiveSchedule(norm); ok {
-		settings, err := s.store.LoadSettings(s.cfg)
-		if err != nil {
-			return "Не удалось прочитать настройки.", true, false
-		}
-		if settings.IdleIntervalMinutes <= 0 {
-			settings.IdleIntervalMinutes = 360
-		}
-		if settings.BusyIntervalMinutes <= 0 {
-			settings.BusyIntervalMinutes = 120
+		upd := scheduleUpdate{
+			ReportsEnabled:  boolPtr(true),
+			AdaptiveEnabled: boolPtr(true),
+			Source:          "command",
 		}
 		if idle > 0 {
-			settings.IdleIntervalMinutes = idle
+			upd.IdleIntervalMinutes = intPtr(idle)
 		}
 		if busy > 0 {
-			settings.BusyIntervalMinutes = busy
+			upd.BusyIntervalMinutes = intPtr(busy)
 		}
-		if settings.IdleIntervalMinutes < 1 || settings.BusyIntervalMinutes < 1 ||
-			settings.IdleIntervalMinutes > 7*24*60 || settings.BusyIntervalMinutes > 7*24*60 {
-			return "Интервал должен быть от 1 минуты до 7 дней.", true, false
-		}
-		settings.AdaptiveEnabled = true
-		settings.ReportsEnabled = true
-		effective := settings.IdleIntervalMinutes
-		if s.monitor != nil {
-			if overview, err := s.monitor.Overview(ctx, now.Add(-s.cfg.AlertWindow), now); err == nil && overview.Requests > 0 {
-				effective = settings.BusyIntervalMinutes
+		settings, err := applyScheduleUpdate(ctx, s.store, s.cfg, s.monitor, s.loc, s.log, now, upd)
+		if err != nil {
+			if strings.Contains(err.Error(), "интервал") {
+				return "Интервал должен быть от 1 минуты до 7 дней.", true, false
 			}
-		}
-		settings.IntervalMinutes = effective
-		settings.NextReportAt = now.Add(time.Duration(effective) * time.Minute)
-		if err := s.store.SaveSettings(settings); err != nil {
 			s.log.Error("save adaptive observer settings", "err", err)
 			return "Не удалось сохранить настройки.", true, false
 		}
 		return fmt.Sprintf("Хорошо, адаптивное расписание включено: без нагрузки — %s, при нагрузке — %s. Сейчас выбран интервал %s, следующий отчёт — %s.",
-			intervalLabel(settings.IdleIntervalMinutes), intervalLabel(settings.BusyIntervalMinutes), intervalLabel(effective), formatLocal(settings.NextReportAt, s.loc)), true, false
+			intervalLabel(settings.IdleIntervalMinutes), intervalLabel(settings.BusyIntervalMinutes), intervalLabel(settings.IntervalMinutes), formatLocal(settings.NextReportAt, s.loc)), true, false
 	}
 	var intervalMinutes int
 	switch {
@@ -388,20 +376,22 @@ func (s *Service) applyCommand(ctx context.Context, text string, now time.Time) 
 				intervalMinutes = n
 			}
 		}
+	case reEveryDay.MatchString(norm):
+		intervalMinutes = 24 * 60
+	case reEveryWeek.MatchString(norm):
+		intervalMinutes = 7 * 24 * 60
 	}
 	if intervalMinutes > 0 {
 		if intervalMinutes < 1 || intervalMinutes > 7*24*60 {
 			return "Интервал должен быть от 1 минуты до 7 дней.", true, false
 		}
-		settings, err := s.store.LoadSettings(s.cfg)
+		settings, err := applyScheduleUpdate(ctx, s.store, s.cfg, s.monitor, s.loc, s.log, now, scheduleUpdate{
+			IntervalMinutes: intPtr(intervalMinutes),
+			AdaptiveEnabled: boolPtr(false),
+			ReportsEnabled:  boolPtr(true),
+			Source:          "command",
+		})
 		if err != nil {
-			return "Не удалось прочитать настройки.", true, false
-		}
-		settings.IntervalMinutes = intervalMinutes
-		settings.AdaptiveEnabled = false
-		settings.ReportsEnabled = true
-		settings.NextReportAt = now.Add(time.Duration(intervalMinutes) * time.Minute)
-		if err := s.store.SaveSettings(settings); err != nil {
 			s.log.Error("save observer settings", "err", err)
 			return "Не удалось сохранить настройки.", true, false
 		}
@@ -449,6 +439,17 @@ func (s *Service) applyCommand(ctx context.Context, text string, now time.Time) 
 }
 
 func intervalLabel(minutes int) string {
+	if minutes%1440 == 0 {
+		days := minutes / 1440
+		switch {
+		case days%10 == 1 && days%100 != 11:
+			return fmt.Sprintf("раз в %d день", days)
+		case days%10 >= 2 && days%10 <= 4 && (days%100 < 12 || days%100 > 14):
+			return fmt.Sprintf("раз в %d дня", days)
+		default:
+			return fmt.Sprintf("раз в %d дней", days)
+		}
+	}
 	if minutes%60 == 0 {
 		return fmt.Sprintf("раз в %d ч", minutes/60)
 	}
@@ -480,44 +481,101 @@ func (s *Service) buildReport(ctx context.Context, from, to, now time.Time) stri
 		from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	if s.agent != nil && s.agent.LLM != nil {
 		answer, err := s.agent.Run(ctx, prompt)
-		if err == nil && strings.TrimSpace(answer) != "" {
+		if resultErr := agentResultError(err, answer); resultErr == nil {
+			s.handleLLMSuccess(ctx, now)
 			return header + "\n" + strings.TrimSpace(answer)
-		}
-		if err != nil {
-			s.log.Warn("observer report agent failed, using fallback", "err", err)
+		} else {
+			reason := s.handleLLMFailure(ctx, now, resultErr, true)
+			return header + "\n⚠️ Сводка сформирована без LLM: " + reason + ".\n\n" + s.fallbackSummary(ctx, from, to)
 		}
 	}
 	return header + "\n" + s.fallbackSummary(ctx, from, to)
 }
 
-func (s *Service) checkAppHealth(ctx context.Context, now time.Time) bool {
-	downSinceRaw, _ := s.store.State("service_down_since", "")
+const (
+	appUpMetric       = `up{job="note-ai"}`
+	nginxActiveMetric = `node_systemd_unit_state{job="node",name="nginx.service",state="active"}`
+)
+
+type healthState int
+
+const (
+	healthOK healthState = iota
+	healthFailed
+	healthUnknown
+)
+
+type healthEvaluation struct {
+	state  healthState
+	reason string
+}
+
+type healthComponent struct {
+	name         string
+	stateKey     string
+	failCountKey string
+	recoveryText func(now, since time.Time, duration time.Duration) string
+	outageText   func(now time.Time, reason string) string
+}
+
+func (s *Service) metricIsActive(ctx context.Context, query string) (bool, error) {
+	if s.vm == nil {
+		return false, fmt.Errorf("VictoriaMetrics client is not configured")
+	}
+	value, err := s.vm.QueryValue(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	return value == 1, nil
+}
+
+// evaluateAppHealth checks VictoriaMetrics first and only probes /healthz when
+// the up metric confirms that the service is supposed to be running.
+func (s *Service) evaluateAppHealth(ctx context.Context) healthEvaluation {
+	active, err := s.metricIsActive(ctx, appUpMetric)
+	if err != nil {
+		return healthEvaluation{state: healthUnknown, reason: fmt.Sprintf("метрика %s недоступна: %v", appUpMetric, err)}
+	}
+	if !active {
+		return healthEvaluation{state: healthFailed, reason: fmt.Sprintf("метрика %s = 0", appUpMetric)}
+	}
 	if err := s.probeHealth(ctx); err != nil {
-		if downSinceRaw == "" {
-			if setErr := s.store.SetState("service_down_since", strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
-				s.log.Warn("save service down state", "err", setErr)
-			}
-			s.log.Warn("service health check failed; sending outage alert", "err", err)
-			s.sendText(ctx, s.adminID, s.outageSummary(now, err))
-		}
-		return false
+		return healthEvaluation{state: healthFailed, reason: fmt.Sprintf("метрика %s = 1, но health-check %s не прошёл — %v", appUpMetric, s.healthURL(), err)}
 	}
-	if downSinceRaw != "" {
-		sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
-		since := time.UnixMilli(sinceMS).UTC()
-		duration := now.Sub(since)
-		if duration < 0 {
-			duration = 0
-		}
-		text := fmt.Sprintf("✅ Note AI снова доступен\nHealth-check %s снова отвечает 200. Недоступность длилась %s (с %s).",
-			s.healthURL(), formatDurationShort(duration), formatLocal(since, s.loc))
-		s.sendText(ctx, s.adminID, text)
-		if err := s.store.SetState("service_down_since", ""); err != nil {
-			s.log.Warn("clear service down state", "err", err)
-		}
-		s.log.Info("service health restored", "down_since", since.Format(time.RFC3339))
+	return healthEvaluation{state: healthOK}
+}
+
+// evaluateNginxHealth checks the systemd unit metric first and performs the
+// HTTP 200 probe only when nginx is active in VictoriaMetrics.
+func (s *Service) evaluateNginxHealth(ctx context.Context) healthEvaluation {
+	if !s.nginxEnabled() {
+		return healthEvaluation{state: healthOK}
 	}
-	return true
+	active, err := s.metricIsActive(ctx, nginxActiveMetric)
+	if err != nil {
+		return healthEvaluation{state: healthUnknown, reason: fmt.Sprintf("метрика %s недоступна: %v", nginxActiveMetric, err)}
+	}
+	if !active {
+		return healthEvaluation{state: healthFailed, reason: fmt.Sprintf("метрика %s = 0 (systemd-юнит nginx.service не active)", nginxActiveMetric)}
+	}
+	if err := s.probeNginx(ctx); err != nil {
+		return healthEvaluation{state: healthFailed, reason: fmt.Sprintf("метрика %s = 1, но проверка %s не прошла — %v", nginxActiveMetric, s.nginxURL(), err)}
+	}
+	return healthEvaluation{state: healthOK}
+}
+
+func (s *Service) checkAppHealth(ctx context.Context, now time.Time) bool {
+	comp := healthComponent{
+		name:         "Note AI",
+		stateKey:     "service_down_since",
+		failCountKey: "service_health_fail_count",
+		outageText:   s.outageSummary,
+		recoveryText: func(_ time.Time, since time.Time, duration time.Duration) string {
+			return fmt.Sprintf("✅ Note AI снова доступен\nМетрика %s = 1, проверка %s отвечает 200. Недоступность длилась %s (с %s).",
+				appUpMetric, s.healthURL(), formatDurationShort(duration), formatLocal(since, s.loc))
+		},
+	}
+	return s.handleHealthEvaluation(ctx, now, comp, s.evaluateAppHealth(ctx)) == healthOK
 }
 
 func (s *Service) nginxEnabled() bool {
@@ -532,46 +590,101 @@ func (s *Service) checkNginxHealth(ctx context.Context, now time.Time) bool {
 	if !s.nginxEnabled() {
 		return true
 	}
-	downSinceRaw, _ := s.store.State("nginx_down_since", "")
-	if err := s.probeNginx(ctx); err != nil {
-		if downSinceRaw == "" {
-			if setErr := s.store.SetState("nginx_down_since", strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
-				s.log.Warn("save nginx down state", "err", setErr)
-			}
-			s.log.Warn("nginx health check failed; sending outage alert", "err", err)
-			s.sendText(ctx, s.adminID, s.nginxOutageText(now, err))
-		}
-		return false
+	comp := healthComponent{
+		name:         "Nginx",
+		stateKey:     "nginx_down_since",
+		failCountKey: "nginx_health_fail_count",
+		outageText:   s.nginxOutageText,
+		recoveryText: func(_ time.Time, since time.Time, duration time.Duration) string {
+			return fmt.Sprintf("✅ Nginx снова доступен\nМетрика %s = 1, проверка %s отвечает 200. Недоступность длилась %s (с %s).",
+				nginxActiveMetric, s.nginxURL(), formatDurationShort(duration), formatLocal(since, s.loc))
+		},
 	}
-	if downSinceRaw != "" {
-		sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
-		since := time.UnixMilli(sinceMS).UTC()
-		duration := now.Sub(since)
-		if duration < 0 {
-			duration = 0
-		}
-		text := fmt.Sprintf("✅ Nginx снова доступен\nПроверка %s снова отвечает 200. Недоступность длилась %s (с %s).",
-			s.nginxURL(), formatDurationShort(duration), formatLocal(since, s.loc))
-		s.sendText(ctx, s.adminID, text)
-		if err := s.store.SetState("nginx_down_since", ""); err != nil {
-			s.log.Warn("clear nginx down state", "err", err)
-		}
-		s.log.Info("nginx health restored", "down_since", since.Format(time.RFC3339))
-	}
-	return true
+	return s.handleHealthEvaluation(ctx, now, comp, s.evaluateNginxHealth(ctx)) == healthOK
 }
 
-// statusSummary probes both public components independently. It is used for
-// reports and admin questions: when note-ai or nginx is down the observer must
-// return a short deterministic diagnosis instead of calling the LLM and tools,
-// which depend on the unavailable service.
+func (s *Service) handleHealthEvaluation(ctx context.Context, now time.Time, comp healthComponent, eval healthEvaluation) healthState {
+	switch eval.state {
+	case healthUnknown:
+		s.log.Warn("health metric unavailable; skipping check", "component", comp.name, "err", eval.reason)
+		return healthUnknown
+	case healthFailed:
+		s.recordHealthFailure(ctx, now, comp, eval.reason)
+		return healthFailed
+	case healthOK:
+		if err := s.store.SetState(comp.failCountKey, "0"); err != nil {
+			s.log.Warn("reset health failure count", "component", comp.name, "err", err)
+		}
+		downSinceRaw, _ := s.store.State(comp.stateKey, "")
+		if downSinceRaw != "" {
+			sinceMS, _ := strconv.ParseInt(downSinceRaw, 10, 64)
+			since := time.UnixMilli(sinceMS).UTC()
+			duration := now.Sub(since)
+			if duration < 0 {
+				duration = 0
+			}
+			s.sendText(ctx, s.adminID, comp.recoveryText(now, since, duration))
+			if err := s.store.SetState(comp.stateKey, ""); err != nil {
+				s.log.Warn("clear down state", "component", comp.name, "err", err)
+			}
+			s.log.Info("health restored", "component", comp.name, "down_since", since.Format(time.RFC3339))
+		}
+		return healthOK
+	}
+	return healthUnknown
+}
+
+func (s *Service) recordHealthFailure(ctx context.Context, now time.Time, comp healthComponent, reason string) {
+	count := 0
+	if raw, _ := s.store.State(comp.failCountKey, "0"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			count = n
+		}
+	}
+	count++
+	if err := s.store.SetState(comp.failCountKey, strconv.Itoa(count)); err != nil {
+		s.log.Warn("save health failure count", "component", comp.name, "err", err)
+	}
+	threshold := s.cfg.HealthFailThreshold
+	if threshold <= 0 {
+		threshold = 3
+	}
+	downSinceRaw, _ := s.store.State(comp.stateKey, "")
+	if downSinceRaw != "" {
+		return
+	}
+	if count < threshold {
+		s.log.Info("health check failed below alert threshold", "component", comp.name, "failures", count, "threshold", threshold, "reason", reason)
+		return
+	}
+	if setErr := s.store.SetState(comp.stateKey, strconv.FormatInt(now.UTC().UnixMilli(), 10)); setErr != nil {
+		s.log.Warn("save down state", "component", comp.name, "err", setErr)
+	}
+	s.log.Warn("health check failed; sending outage alert", "component", comp.name, "failures", count, "threshold", threshold, "reason", reason)
+	s.sendText(ctx, s.adminID, comp.outageText(now, reason))
+}
+
+// statusSummary checks both public components independently without mutating
+// alert counters. It is used for reports and admin questions: when note-ai or
+// nginx is down the observer returns a short deterministic diagnosis instead
+// of calling the LLM and tools, which depend on the unavailable service.
 func (s *Service) statusSummary(ctx context.Context, now time.Time) (string, bool) {
 	sections := make([]string, 0, 2)
-	if err := s.probeHealth(ctx); err != nil {
-		sections = append(sections, s.outageSummary(now, err))
+	appEval := s.evaluateAppHealth(ctx)
+	switch appEval.state {
+	case healthFailed:
+		sections = append(sections, s.outageSummary(now, appEval.reason))
+	case healthUnknown:
+		sections = append(sections, "⚠️ Не удалось проверить Note AI: "+appEval.reason)
 	}
-	if err := s.probeNginx(ctx); err != nil {
-		sections = append(sections, s.nginxOutageText(now, err))
+	if s.nginxEnabled() {
+		nginxEval := s.evaluateNginxHealth(ctx)
+		switch nginxEval.state {
+		case healthFailed:
+			sections = append(sections, s.nginxOutageText(now, nginxEval.reason))
+		case healthUnknown:
+			sections = append(sections, "⚠️ Не удалось проверить Nginx: "+nginxEval.reason)
+		}
 	}
 	if len(sections) == 0 {
 		return "", true
@@ -579,9 +692,10 @@ func (s *Service) statusSummary(ctx context.Context, now time.Time) (string, boo
 	return strings.Join(sections, "\n\n"), false
 }
 
-func (s *Service) nginxOutageText(now time.Time, healthErr error) string {
+func (s *Service) nginxOutageText(now time.Time, reason string) string {
 	lines := []string{
-		fmt.Sprintf("⚠️ Nginx недоступен или не отвечает: проверка %s не прошла — %v", s.nginxURL(), healthErr),
+		fmt.Sprintf("⚠️ Nginx недоступен или не отвечает: %s", reason),
+		"Метрика: " + nginxActiveMetric + "; проверка: " + s.nginxURL(),
 	}
 	if raw, _ := s.store.State("nginx_down_since", ""); raw != "" {
 		if ms, err := strconv.ParseInt(raw, 10, 64); err == nil {
@@ -611,9 +725,6 @@ func (s *Service) healthURL() string {
 	return base + "/healthz"
 }
 
-// probeHealth checks that note-ai itself is reachable. It intentionally does
-// not use the internal monitoring API: that API lives inside note-ai, so when
-// the service is down it cannot report its own outage.
 func (s *Service) probeHealth(ctx context.Context) error {
 	return s.probeURL(ctx, s.healthURL())
 }
@@ -650,10 +761,10 @@ func (s *Service) probeURL(ctx context.Context, url string) error {
 // outageSummary is a deterministic short report used while note-ai is down.
 // It never calls the LLM or monitoring tools: both depend on the unavailable
 // service and would only waste time producing a long diagnostic answer.
-func (s *Service) outageSummary(now time.Time, healthErr error) string {
+func (s *Service) outageSummary(now time.Time, reason string) string {
 	lines := []string{
-		"⚠️ Note AI недоступен: health-check не прошёл — " + healthErr.Error(),
-		"Проверка: " + s.healthURL(),
+		"⚠️ Note AI недоступен: " + reason,
+		"Метрика: " + appUpMetric + "; проверка: " + s.healthURL(),
 	}
 	if raw, _ := s.store.State("service_down_since", ""); raw != "" {
 		if ms, err := strconv.ParseInt(raw, 10, 64); err == nil {

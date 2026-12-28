@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -15,11 +16,14 @@ import (
 const maxAgentSteps = 6
 
 // Agent is the monitoring observer LLM agent. Its tools call the internal
-// Note AI monitoring API over HTTP.
+// Note AI monitoring API over HTTP and manage observer settings.
 type Agent struct {
 	LLM     *llm.Client
 	Monitor *MonitorClient
+	Store   *Store
+	Config  Config
 	Loc     *time.Location
+	Log     *slog.Logger
 }
 
 func (a *Agent) systemPrompt(now time.Time) string {
@@ -29,12 +33,14 @@ func (a *Agent) systemPrompt(now time.Time) string {
 	}
 	return fmt.Sprintf(`Ты — агент-наблюдатель сервиса Note AI. Ты следишь за состоянием сервиса и расходом на модели.
 Текущее время: %s (часовой пояс %s).
-Ты НЕ имеешь прямого доступа к базе: чтобы получить метрики, вызывай инструменты, которые сами ходят в API мониторинга.
+Ты НЕ имеешь прямого доступа к базе метрик: чтобы получить метрики, вызывай инструменты, которые сами ходят в API мониторинга.
 - Для общего состояния, расхода, токенов, доли ошибок, ретраев и списка инструментов используй get_overview.
 - Для самых дорогих или медленных запросов используй get_top_requests.
 - Для детальных вызовов инструментов используй get_tools.
 - Для системных метрик (up, CPU, память, HTTP 5xx, задержки) используй query_metrics с PromQL.
 - Доступность nginx проверяй через query_metrics: node_systemd_unit_state{job="node",name="nginx.service",state="active"}; для note-ai — node_systemd_unit_state{job="node",name="note-ai.service",state="active"} или up{job="note-ai"}.
+- Для просмотра текущего расписания и настроек отчётов используй get_schedule.
+- Для изменения расписания, интервала, адаптивного режима или включения/выключения отчётов используй set_schedule. «раз в день» — это 1440 минут, «раз в неделю» — 10080 минут. Если пользователь просит изменить расписание, обязательно вызови set_schedule и сообщи об изменении только после успешного ответа инструмента; не говори, что изменил настройки, если инструмент вернул ошибку.
 - Результат query_metrics содержит series с samples, min, max, first, last, changes, min_at, max_at. Если min<max или changes>0, это обязательно упомяни с временем (например min=0 у state="active" или up означает простой); нельзя говорить «ровно/без просадок», если min!=max или changes!=0.
 Всегда указывай период from/to в RFC3339, если он важен. Не выдумывай цифры: если инструмент вернул ошибку или данных нет, честно скажи об этом.
 Отвечай по-русски кратко и по делу.`, now.In(loc).Format("2006-01-02 15:04 MST"), loc.String())
@@ -79,6 +85,14 @@ func (a *Agent) specs() []llm.Tool {
 			"to":    str("Конец периода RFC3339"),
 			"step":  str("Шаг, например 60s (необязательно)"),
 		}, "query"),
+		toolSpec("get_schedule", "Текущее расписание отчётов наблюдателя: интервал, адаптивный режим, ближайший и последний отчёт, часовой пояс.", map[string]any{}),
+		toolSpec("set_schedule", "Изменить расписание отчётов наблюдателя. Можно передать одно или несколько полей. Указание interval_minutes включает обычное расписание и выключает адаптивный режим; adaptive_enabled включает адаптивный режим (по умолчанию 360 минут без нагрузки и 120 минут при нагрузке).", map[string]any{
+			"interval_minutes":      integer("Интервал между отчётами в минутах, от 1 до 10080"),
+			"reports_enabled":       map[string]any{"type": "boolean", "description": "Включить или выключить отчёты по расписанию"},
+			"adaptive_enabled":      map[string]any{"type": "boolean", "description": "Включить или выключить адаптивное расписание"},
+			"idle_interval_minutes": integer("Интервал без нагрузки в минутах, от 1 до 10080"),
+			"busy_interval_minutes": integer("Интервал при нагрузке в минутах, от 1 до 10080"),
+		}),
 	}
 }
 
@@ -201,6 +215,53 @@ func (a *Agent) executeTool(ctx context.Context, name, rawArgs string) (any, err
 			return nil, err
 		}
 		return summarizeMetrics(raw), nil
+	case "get_schedule":
+		if a.Store == nil {
+			return nil, errors.New("schedule store is not configured")
+		}
+		settings, err := a.Store.LoadSettings(a.Config)
+		if err != nil {
+			return nil, err
+		}
+		return scheduleSnapshot(settings, a.Loc), nil
+	case "set_schedule":
+		if a.Store == nil {
+			return nil, errors.New("schedule store is not configured")
+		}
+		var in struct {
+			IntervalMinutes     *int  `json:"interval_minutes"`
+			ReportsEnabled      *bool `json:"reports_enabled"`
+			AdaptiveEnabled     *bool `json:"adaptive_enabled"`
+			IdleIntervalMinutes *int  `json:"idle_interval_minutes"`
+			BusyIntervalMinutes *int  `json:"busy_interval_minutes"`
+		}
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+		if in.IntervalMinutes == nil && in.ReportsEnabled == nil && in.AdaptiveEnabled == nil &&
+			in.IdleIntervalMinutes == nil && in.BusyIntervalMinutes == nil {
+			return nil, errors.New("at least one schedule field is required")
+		}
+		if (in.IdleIntervalMinutes != nil || in.BusyIntervalMinutes != nil) && in.AdaptiveEnabled == nil {
+			in.AdaptiveEnabled = boolPtr(true)
+		}
+		scheduleChanging := in.IntervalMinutes != nil || in.IdleIntervalMinutes != nil || in.BusyIntervalMinutes != nil ||
+			(in.AdaptiveEnabled != nil && *in.AdaptiveEnabled)
+		if scheduleChanging && in.ReportsEnabled == nil {
+			in.ReportsEnabled = boolPtr(true)
+		}
+		settings, err := applyScheduleUpdate(ctx, a.Store, a.Config, a.Monitor, a.Loc, a.Log, time.Now().UTC(), scheduleUpdate{
+			IntervalMinutes:     in.IntervalMinutes,
+			ReportsEnabled:      in.ReportsEnabled,
+			AdaptiveEnabled:     in.AdaptiveEnabled,
+			IdleIntervalMinutes: in.IdleIntervalMinutes,
+			BusyIntervalMinutes: in.BusyIntervalMinutes,
+			Source:              "agent",
+		})
+		if err != nil {
+			return nil, err
+		}
+		return scheduleSnapshot(settings, a.Loc), nil
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
